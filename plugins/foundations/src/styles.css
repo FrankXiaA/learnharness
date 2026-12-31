@@ -18,7 +18,7 @@
 .lh-foundations h1 { font-size:clamp(23px,3.7cqi,32px); font-weight:700; line-height:1.4; letter-spacing:-.03em; }
 .lh-foundations h2 { font-size:18px; font-weight:650; }
 .lh-foundations :is(button,summary) { cursor:pointer; }
-.lh-foundations :is(button,summary,input):focus-visible { outline:2px solid var(--fd-brand); outline-offset:3px; }
+.lh-foundations :is(button,summary,input,textarea):focus-visible { outline:2px solid var(--fd-brand); outline-offset:3px; }
 .lh-foundations .fd-muted { font-size:14px; color:var(--fd-dim); }
 .lh-foundations .fd-main, .lh-foundations .fd-panel { display:grid; grid-template-columns:minmax(0,1fr); gap:18px; }
 .lh-foundations .fd-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
@@ -90,6 +90,16 @@
 .lh-foundations :is(.fd-answers,.fd-choice,.fd-retry,.fd-good,.fd-choice > div) { min-width:0; }
 .lh-foundations :is(.fd-answers,.fd-retry,.fd-good) { grid-template-columns:minmax(0,1fr); }
 .lh-foundations .fd-drill { gap:24px; }
+.lh-foundations .fd-provider { margin-top:22px; justify-content:flex-end; }
+.lh-foundations .fd-work summary { list-style:disclosure-closed inside; color:var(--fd-brand); font-weight:550; }
+.lh-foundations .fd-work[open] summary { list-style-type:disclosure-open; }
+.lh-foundations .fd-work > *+* { margin-top:10px; }
+.lh-foundations .fd-work textarea { display:block; resize:vertical; line-height:1.65; }
+.lh-foundations .fd-luna-toggle { width:17px; height:17px; accent-color:var(--fd-brand); }
+.lh-foundations .fd-analysis { padding:12px 16px; border:1px solid var(--fd-stroke); background:var(--background); color:var(--foreground); border-radius:10px; }
+.lh-foundations .fd-analysis strong { color:var(--fd-brand); }
+.lh-foundations .fd-analysis > *+*, .lh-foundations .fd-evaluation > *+* { margin-top:6px; }
+.lh-foundations .fd-evaluation:empty { display:none; }
 .lh-foundations .fd-input { width:100%; background:var(--background); padding:12px 16px; border:1px solid var(--border); border-radius:8px; font-size:16px; color:var(--foreground); }
 .lh-foundations label .fd-input { margin-top:8px; }
 .lh-foundations .fd-answers, .lh-foundations .fd-retry, .lh-foundations .fd-good { display:grid; gap:12px; }

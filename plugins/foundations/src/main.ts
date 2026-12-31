@@ -1,17 +1,23 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
-import { question, similar, skills, type Kind, type Skill } from "./bank.ts";
+import { numericComparison, similar, skills, type Kind, type Skill } from "./bank.ts";
+import { comparison, type Diagnosis } from "./diagnosis.ts";
 import { renderLab } from "./lab.ts";
 import { dailyPlan, type CardQueue, type CardTicket, type DailyStep } from "./daily.ts";
 import type { NativeSignal } from "./native.ts";
 import { openStudySession } from "./handoff.ts";
-import { exerciseMath } from "./exercise-math.ts";
+import { adviceMath, exerciseMath } from "./exercise-math.ts";
 import { factMath } from "./facts.ts";
 import {
-  missing, orderedReviews, plan, practice, reviewSteps, skillById, variant,
+  missing, orderedReviews, plan, practice, questionFor, reviewSteps, skillById, variant,
   type Entry, type Evidence, type Snapshot, type Step, type Submission,
 } from "./plan.ts";
 
-const modeName = { diagnostic: "起点诊断", warmup: "数学热身", review: "到期复习", practice: "专项练习" };
+const modeName = { diagnostic: "起点诊断", warmup: "数学热身", review: "到期复习", practice: "专项练习", correction: "针对性巩固" };
+const degrees = { sound: "已写的步骤成立", partial: "部分步骤成立", rethink: "有一步需要调整", unclear: "还需核实" };
+const focusName = { place: "小数位值与数量级", sign: "正负号", inverse: "倒数" };
+const topic = (step: Step) => step.checkpoint ? focusName[step.checkpoint] : skillById.get(step.skillId)!.title;
+const another = (a: Entry): Task => a.checkpoint ? { skillId: a.skillId, kind: a.kind, checkpoint: a.checkpoint }
+  : { skillId: a.skillId, seed: similar(a.skillId, a.seed, a.kind), kind: a.kind };
 const kindName = { standard: "独立作答", explain: "概念辨析", transfer: "情境应用" };
 const levels = ["待巩固", "理解", "辅助完成", "独立应用", "熟练应用", "长期掌握"];
 const pages = ["今日计划", "学习路线", "复习与错题", "实验室"] as const;
@@ -77,7 +83,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     // Arbitrary typed answers stay text. Only our own options or numeric
     // fractions can enter the math renderer.
     const known = correct || /^[-+−]?\d+\s*\/\s*\d+$/.test(value) ||
-      question(s.id, a.seed, a.kind).choices?.includes(value);
+      questionFor(a, a.seed).choices?.includes(value);
     const label = el("span", "", correct ? "正确答案" : "你的答案");
     const row = group(label, known ? formatted("", exerciseMath(s, value)) : el("span", "", value || "暂时不会"));
     row.classList.add(correct ? "fd-key" : "fd-muted");
@@ -108,6 +114,44 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
   nav.setAttribute("aria-label", "基础训练");
   root.append(nav, main);
   container.append(root);
+  // The native control keeps the shared subscription catalog in sync while
+  // this view is mounted. Selecting a different provider is deliberately disabled.
+  let modelShown = false;
+  function showModel() {
+    if (modelShown) return;
+    modelShown = true;
+    const slot = el("div");
+    const footer = group(line("思路检查 · ChatGPT 订阅"), slot);
+    footer.classList.add("fd-provider");
+    root.append(footer);
+    ctx.ui.mountModelPicker(slot, { value: { provider: "chatgpt", id: "gpt-6-luna" }, disabled: true, onChange() {} }, { signal });
+  }
+  function diagnosisBox(info: Diagnosis, skill: Skill, showNext = false) {
+    const box = el("div", "fd-analysis");
+    const sentence = (text: string) => {
+      const math = adviceMath(skill, text);
+      return text === math ? el("p", "", text) : formatted("", math);
+    };
+    box.append(el("strong", "", info.source === "local" ? "数值核对" : "Luna · " + degrees[info.degree]),
+      sentence(info.reason), sentence(info.tip));
+    if (showNext && info.followup) {
+      box.append(line("针对性巩固 · " + topic(info.followup) + (info.followup.kind === "explain" ? " · 概念辨析" : "")));
+    }
+    return box;
+  }
+  function evaluation(a: Entry) {
+    const box = el("div", "fd-evaluation");
+    if (a.work) box.append(line("你的思路 · " + a.work));
+    if (a.diagnosis) {
+      const skill = skillById.get(a.skillId)!;
+      if (a.diagnosis.source === "luna" && !a.correct && skill.track === "math") {
+        const fact = comparison(questionFor(a, a.seed), a.input);
+        if (fact) box.append(line(fact.reason));
+      }
+      box.append(diagnosisBox(a.diagnosis, skill, a.mode !== "correction"));
+    }
+    return box;
+  }
   let state: Snapshot;
   let cards: CardQueue | null = null;
   let signals: NativeSignal[] = [];
@@ -166,6 +210,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
       ]);
       if (signal.aborted) return;
       state = result;
+      if (state.profile.luna) showModel();
       signals = history;
       day = new Date().toDateString();
       if (begin || launch.requested) {
@@ -212,13 +257,38 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     a.append(minutes); b.append(term);
     const save = el("button", "fd-btn primary", "保存计划");
     const cancel = button("取消", home);
-    form.append(title("调整学习计划"), a, b, line("复习占用当天的学习时间。开课后仍会继续安排到期复测。"), group(save, cancel));
+    const luna = el("input", "fd-luna-toggle");
+    luna.type = "checkbox"; luna.checked = !!state.profile.luna;
+    const toggle = el("label", "fd-row");
+    toggle.append(luna, el("strong", "", "用 Luna 自动分析作答"));
+    luna.onchange = () => { if (luna.checked) showModel(); };
+    const preview = el("div");
+    preview.setAttribute("role", "status");
+    const test = button("用示例测试 Luna", async () => {
+      showModel();
+      test.disabled = true;
+      const here = content.signal;
+      preview.replaceChildren(line("正在分析示例，不写入作答记录…"));
+      const info = await ctx.call<Diagnosis | null>("preview-analysis").catch(() => null);
+      if (signal.aborted || here.aborted) return;
+      if (info) {
+        preview.replaceChildren(formatted("fd-prose", "示例题目　$10^{-4}$"),
+          line("示例思路 · 分母是 10000，所以把 1 的小数点向左移了三位，得到 0.001。"),
+          diagnosisBox(info, skillById.get("powers")!, true));
+      } else {
+        test.disabled = false;
+        preview.replaceChildren(line("未取得分析。请检查 ChatGPT 连接、订阅额度和允许后台使用的设置。仍可本地判分。"));
+      }
+    });
+    form.append(title("调整学习计划"), a, b, line("复习占用当天的学习时间。开课后仍会继续安排到期复测。"), toggle,
+      line("只在答错或提交了思路时，把本题、参考解法与本次作答发给 ChatGPT 订阅中的 GPT-6 Luna。可能占用订阅额度。关闭后仍可手动检查思路。"),
+      group(test, line("发送一道预设错题，使用一次订阅请求，不计入学习记录。")), preview, group(save, cancel));
     form.onsubmit = async event => {
       event.preventDefault();
       if (busy) return;
       busy = save.disabled = cancel.disabled = true;
       try {
-        state = await ctx.call<Snapshot>("configure", { minutes: minutes.valueAsNumber, term: term.value });
+        state = await ctx.call<Snapshot>("configure", { minutes: minutes.valueAsNumber, term: term.value, luna: luna.checked });
         if (!signal.aborted) home();
       } catch (error) {
         if (!signal.aborted) problem(error, () => form.requestSubmit());
@@ -234,7 +304,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     const { next, days, focus, coding, due, repairs, diagnostics, completed, cardCount, timeUp } = today;
     const intro = el("section", "fd-hero");
     const copy = el("div");
-    const heading = next?.type === "card" ? next.label : next?.mode === "diagnostic" && !state.history.length ? "找到你的起点" : next ? skillById.get(next.step.skillId)!.title
+    const heading = next?.type === "card" ? next.label : next?.mode === "diagnostic" && !state.history.length ? "找到你的起点" : next ? topic(next.step)
       : timeUp ? "今天的学习时间已用完" : "今日安排已完成";
     const detail = !next ? "已保存今天的记录。下次开始时，会先检查新到期的内容。"
       : next.type === "card" ? "先在心里回忆，再翻面评分。系统会安排下一题。"
@@ -262,6 +332,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
       block("记忆与复测", [cardCount && cardCount + " 张卡片", due.length && due.length + " 项技能到期",
         repairs && repairs + " 项会话复测"].filter(Boolean).join(" · "), cardCount + due.length + repairs);
     }
+    if (today.corrections) block("针对性巩固", "根据最近的作答，单独检验可能卡住的步骤", today.corrections);
     if (diagnostics) block("起点诊断", "每个知识点只测一次，数学题会计入热身", diagnostics);
     block("数学热身", "混合练习，优先巩固最近出错的知识点", today.warmLeft);
     block("概念与推导", focus.title, today.mathLeft);
@@ -433,15 +504,26 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
         item.ontoggle = null;
         const s = skillById.get(a.skillId)!;
         item.append(formatted("fd-question", exerciseMath(s, a.prompt, true)), response(s, a, false), response(s, a, true),
-          formatted("fd-prose", exerciseMath(s, a.explanation)), button("再练一道", () => start("practice", [
-            { skillId: a.skillId, seed: similar(a.skillId, a.seed, a.kind), kind: a.kind },
-          ])), tutorButtons(s, a));
+          evaluation(a), formatted("fd-prose", exerciseMath(s, a.explanation)),
+          button("再练一道", () => start(a.checkpoint ? "correction" : "practice", [another(a)])), tutorButtons(s, a));
       };
       main.append(item);
     }
     main.append(title("最近作答"));
-    for (const a of state.history) main.append(line(stamp(a.at) + "　" + skillById.get(a.skillId)!.title + "　" +
-      (a.correct ? a.hinted ? "提示后答对" : "独立答对" : "待巩固") + "　" + seconds(a.elapsedMs)));
+    for (const a of state.history) {
+      const label = stamp(a.at) + "　" + topic(a) + "　" +
+        (a.correct ? a.hinted ? "提示后答对" : "独立答对" : "待巩固") + "　" + seconds(a.elapsedMs);
+      if (!a.work && !a.diagnosis) { main.append(line(label)); continue; }
+      const item = el("details", "fd-mistake");
+      item.append(el("summary", "fd-muted", label + " · 查看思路与反馈"));
+      item.ontoggle = () => {
+        if (!item.open || !item.isConnected) return;
+        item.ontoggle = null;
+        const skill = skillById.get(a.skillId)!;
+        item.append(formatted("fd-question", exerciseMath(skill, a.prompt, true)), response(skill, a, false), evaluation(a));
+      };
+      main.append(item);
+    }
   }
 
   function start(mode: Submission["mode"], tasks: Task[], daily?: DailyStep) {
@@ -463,7 +545,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
       clear();
       const s = skillById.get(step.skillId)!;
       const { seed, q } = step.seed === undefined ? variant(step, state, Math.floor(Math.random() * 1_000_000) + 1)
-        : { seed: step.seed, q: question(step.skillId, step.seed, step.kind) };
+        : { seed: step.seed, q: questionFor(step, step.seed) };
       const wrap = el("section", "fd-narrow");
       const panel = el("form", "fd-panel fd-drill");
       const exit = button(daily ? "暂停学习" : "结束本轮", () => { if (!busy) open(current); }, "plain");
@@ -480,11 +562,11 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
       const prompt = formatted("fd-question", exerciseMath(s, q.prompt, true), true);
       prompt.setAttribute("aria-label", q.prompt);
       prompt.id = "fd-question";
-      panel.append(line((step.kind === "transfer" ? "陌生情境" : s.title) + "   /   " + kindName[step.kind]), prompt);
+      panel.append(line((step.kind === "transfer" ? "陌生情境" : topic(step)) + "   /   " + kindName[step.kind]), prompt);
       const input = el("input", "fd-input");
       input.setAttribute("aria-labelledby", prompt.id);
       input.autocomplete = "off"; input.maxLength = 128;
-      input.placeholder = "输入整数、小数或分数，例如 3/4";
+      input.placeholder = "整数、小数、分数、百分数或科学计数法";
       const answers = el("div", "fd-answers");
       if (q.choices) {
         for (const choice of q.choices) {
@@ -503,7 +585,49 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
       const hint = button("看提示", () => { hinted = true; hintText.hidden = false; hint.disabled = true; });
       const skip = button("暂时不会", () => send(""), "plain");
       const controls = group(submit, hint, skip);
-      panel.append(answers, hintText, controls, line("不限时。看过提示的题会单独记录。"));
+      const work = el("details", "fd-work");
+      const draft = el("textarea", "fd-input");
+      draft.rows = 3; draft.maxLength = 1200;
+      draft.setAttribute("aria-label", "我的解题思路");
+      draft.placeholder = "写到哪一步都可以。例如，我知道要取倒数，但不确定小数点该往哪边移。";
+      const advice = el("div");
+      advice.setAttribute("role", "status");
+      const check = button("帮我看思路", checkWork);
+      check.disabled = true;
+      let checked = "", checking = false;
+      work.ontoggle = () => { if (work.open) { showModel(); draft.focus({ preventScroll: true }); } };
+      draft.oninput = () => {
+        check.disabled = !draft.value.trim() || draft.value.trim() === checked;
+        advice.replaceChildren();
+      };
+      work.append(el("summary", "", "写下思路（选填）"), draft,
+        group(check, line("请 Luna 只看当前步骤，给一个提示。")),
+        line("检查时会把本题和思路发给 ChatGPT，可能占用订阅额度。看到提示后再提交，会记为辅助作答。"), advice);
+      const here = content.signal;
+      async function checkWork() {
+        const text = draft.value.trim();
+        if (!text || busy || checking || checked === text) return;
+        checking = check.disabled = submit.disabled = skip.disabled = draft.readOnly = true;
+        advice.replaceChildren(line("Luna 正在核对这一步…"));
+        try {
+          const result = await ctx.call<Diagnosis | null>("check-work", {
+            skillId: s.id, kind: step!.kind, seed, checkpoint: step!.checkpoint, work: text,
+          }).catch(() => null);
+          if (signal.aborted || here.aborted) return;
+          if (result) {
+            checked = text;
+            hinted = true;
+            advice.replaceChildren(diagnosisBox(result, s), line("还没有提交。可以继续推导，或补充步骤后再检查。"));
+          } else {
+            advice.replaceChildren(line("这次没能取得合适的提示。思路已保留，没有记分。可以重试或看本题提示。"));
+          }
+        } finally {
+          checking = submit.disabled = skip.disabled = draft.readOnly = false;
+          check.disabled = checked === text;
+        }
+      }
+      const note = state.profile.luna ? "答错或附有思路时，Luna 会自动分析这次作答。" : "提交后，思路随作答保存在本机。";
+      panel.append(answers, work, hintText, controls, line("看过提示的题会单独记录。" + note));
       wrap.append(top, progress, panel); main.append(wrap);
       if (!q.choices) input.focus({ preventScroll: true });
       const began = performance.now();
@@ -511,19 +635,27 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
       panel.onsubmit = event => {
         event.preventDefault();
         const value = q.choices ? new FormData(panel).get("choice")?.toString() : input.value;
-        if (value?.trim()) void send(value);
+        if (checking || !value?.trim()) return;
+        if (!q.choices && numericComparison(q.answer, value) === "invalid") {
+          input.setCustomValidity("请在这里填数值。推导或不确定的地方可以写进「写下思路」，再点「帮我看思路」。");
+          input.oninput = () => input.setCustomValidity("");
+          input.reportValidity();
+          return;
+        }
+        void send(value);
       };
       async function send(value: string, retry?: Submission) {
         if (busy) return;
         busy = true;
         const data: Submission = retry ?? {
           id, skillId: s.id, mode, kind: step!.kind, seed, input: value, hinted,
+          checkpoint: step!.checkpoint, work: draft.value.trim() || undefined,
           elapsedMs: Math.min(86_400_000, Math.max(1, Math.round(performance.now() - began))),
         };
-        panel.querySelectorAll("button,input").forEach(node => node.setAttribute("disabled", ""));
+        panel.querySelectorAll("button,input,textarea").forEach(node => node.setAttribute("disabled", ""));
         exit.disabled = true;
         try {
-          const result = await ctx.call<{ row: Entry; state: Snapshot }>("answer", data);
+          const result = await ctx.call<{ row: Entry; state: Snapshot; analyzing: boolean }>("answer", data);
           if (signal.aborted) return;
           state = result.state;
           const a = result.row;
@@ -534,16 +666,36 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
           const label = !a.correct ? "需要巩固" : a.hinted ? "提示后答对" : "独立答对";
           const feedback = el("div", a.correct && !a.hinted ? "fd-good" : "fd-retry");
           feedback.setAttribute("role", "status");
+          const assessment = evaluation(a);
           feedback.append(title(label + "  ·  " + seconds(a.elapsedMs)), response(s, a, false),
-            response(s, a, true), formatted("fd-prose", exerciseMath(s, a.explanation)));
+            response(s, a, true), assessment, formatted("fd-prose", exerciseMath(s, a.explanation)));
+          if (result.analyzing) {
+            const pending = line("已记分。Luna 正在分析，可以继续做题。");
+            assessment.append(pending);
+            void ctx.call<Diagnosis | null>("analysis", { id: a.id }).catch(() => null).then(info => {
+              if (signal.aborted) return;
+              if (!info) {
+                pending.textContent = "这次未获得 Luna 分析，已保留本地判分。";
+                return;
+              }
+              // Other questions may have finished while the model was working.
+              // Patch only the matching attempt, never replace a newer snapshot.
+              for (const item of [a, state.progress[a.skillId]?.last, ...state.history, ...state.mistakes]) {
+                if (item?.id === a.id) item.diagnosis = info;
+              }
+              if (!here.aborted) assessment.replaceWith(evaluation(a));
+              else refresh?.();
+            });
+          }
           if (a.error) feedback.append(line("复习重点 · " + a.error));
-          feedback.append(line(level(p) + "　·　" + (p.stage === 0 ? "重试 " : "下次复习 ") + dueLabel(p.dueAt)));
+          feedback.append(line(a.checkpoint ? "本题只检查一个步骤，不改变整项技能的复测时间。"
+            : level(p) + "　·　" + (p.stage === 0 ? "重试 " : "下次复习 ") + dueLabel(p.dueAt)));
           const advance = daily ? button("继续今日学习  →", advanceDay, "primary")
             : button(index < tasks.length ? "下一题  →" : "本轮结果  →", next, "primary");
           const buttons = group(advance);
           if (!a.correct || a.hinted) {
             buttons.append(button("加练一道变式", () => {
-              tasks.splice(index, 0, { skillId: s.id, kind: a.kind, seed: similar(s.id, a.seed, a.kind) });
+              tasks.splice(index, 0, another(a));
               next();
             }));
             const details = el("details", "fd-example");

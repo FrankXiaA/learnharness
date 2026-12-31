@@ -1,15 +1,19 @@
 import { question, skills, type Kind, type Skill } from "./bank.ts";
+import { checkpointQuestion, checkpointSkills, type Checkpoint } from "./checkpoint.ts";
+import type { Diagnosis } from "./diagnosis.ts";
 import { summarize, type Attempt, type Progress } from "./schedule.ts";
 
-export type Submission = Pick<Attempt, "skillId" | "mode" | "kind" | "input" | "hinted" | "seed" | "elapsedMs"> & { id: string };
-export type Entry = Attempt & { id: string; version: 1; answer: string; explanation: string };
-export type Profile = { minutes: number; term: string };
+export type Submission = Pick<Attempt, "skillId" | "mode" | "kind" | "input" | "hinted" | "seed" | "elapsedMs" | "checkpoint"> & { id: string; work?: string };
+export type Entry = Attempt & { id: string; version: 1; answer: string; explanation: string; work?: string; diagnosis?: Diagnosis };
+export type Profile = { minutes: number; term: string; luna?: boolean };
 export const defaults: Profile = { minutes: 180, term: "2027-01-19" };
 const mathSkills = skills.filter(s => s.track === "math");
 const foundations = mathSkills.filter(s => s.foundation).map(s => s.id);
 export const diagnostic = [...foundations, "c-basics", "pointers", "linux", "python"];
 export const skillById = new Map(skills.map(s => [s.id, s]));
-export type Evidence = Progress & { count: number; last: Entry | null; prompts: string[] };
+export type Evidence = Progress & {
+  count: number; last: Entry | null; lastIndex: number; assessedAt: number | null; prompts: string[];
+};
 export type Snapshot = {
   profile: Profile;
   progress: Record<string, Evidence>;
@@ -23,13 +27,15 @@ export type Snapshot = {
 export function snapshot(rows: Entry[], profile: Profile, now: number): Snapshot {
   const progress: Record<string, Evidence> = {};
   const grouped = new Map(skills.map(s => [s.id, [] as Entry[]]));
+  const lastIndex = new Map<string, number>();
   const tested = new Set<string>();
   const activity: Snapshot["activity"] = [];
   const today = { count: 0, independentCorrect: 0, elapsedMs: 0, warmup: 0 };
   const midnight = new Date(now).setHours(0, 0, 0, 0);
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     grouped.get(row.skillId)?.push(row);
-    if (row.mode === "diagnostic") tested.add(row.skillId);
+    lastIndex.set(row.skillId, index);
+    if (row.mode === "diagnostic" && !row.checkpoint) tested.add(row.skillId);
     if (row.at < midnight || row.at > now) continue;
     today.count++;
     activity.push({ skillId: row.skillId, mode: row.mode, kind: row.kind });
@@ -39,8 +45,10 @@ export function snapshot(rows: Entry[], profile: Profile, now: number): Snapshot
   }
   for (const skill of skills) {
     const attempts = grouped.get(skill.id)!;
+    const assessments = attempts.filter(a => !a.checkpoint);
     progress[skill.id] = {
-      ...summarize(attempts, skill.foundation), count: attempts.length,
+      ...summarize(assessments, skill.foundation), count: assessments.length,
+      assessedAt: assessments.at(-1)?.at ?? null, lastIndex: lastIndex.get(skill.id) ?? -1,
       last: attempts.at(-1) ?? null, prompts: attempts.slice(-35).map(a => a.prompt),
     };
   }
@@ -98,7 +106,13 @@ export function plan(state: Snapshot, now: number, defer?: ReadonlySet<string>) 
   };
 }
 
-export type Step = { skillId: string; kind: Kind };
+export type Step = { skillId: string; kind: Kind; checkpoint?: Checkpoint };
+export function questionFor(step: Step, seed: number) {
+  if (!step.checkpoint) return question(step.skillId, seed, step.kind);
+  if (checkpointSkills[step.checkpoint] !== step.skillId) throw new Error("Checkpoint does not match its skill");
+  return checkpointQuestion(step.checkpoint, seed);
+}
+
 export function reviewSteps(state: Snapshot, now: number): Step[] {
   return plan(state, now).due.map(s => {
     const p = state.progress[s.id]!;
@@ -144,7 +158,7 @@ export function variant(step: Step, state: Snapshot, initial: number) {
   const seen = state.progress[step.skillId]!.prompts;
   for (let i = 0; ; i++) {
     const seed = (initial - 1 + i) % 2_147_483_647 + 1;
-    const q = question(step.skillId, seed, step.kind);
+    const q = questionFor(step, seed);
     if (!seen.includes(q.prompt) || i >= 60) return { seed, q };
   }
 }

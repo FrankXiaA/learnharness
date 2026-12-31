@@ -58,12 +58,27 @@ try {
   page.setDefaultTimeout(35_000);
   await page.setViewport({ width: 1340, height: 940 });
   const errors = [];
+  const workChecks = [];
+  const workFeedback = {
+    source: "luna", degree: "partial",
+    reason: "你已经找到了总量，还没确定比较的基准。",
+    tip: "想想把整个文件看作一份时，哪个量应该放在分母。",
+  };
   page.on("pageerror", e => errors.push(e.message));
   await page.setRequestInterception(true);
   page.on("request", r => {
     const url = new URL(r.url());
     if (url.origin !== origin && !["data:", "blob:"].includes(url.protocol)) return r.abort();
     if (url.pathname.startsWith("/api/chat") && r.method() === "POST") { errors.push("Unexpected model request"); return r.abort(); }
+    if (url.pathname === "/api/plugins/foundations/call" && r.method() === "POST") {
+      const { operation, input } = JSON.parse(r.postData());
+      if (operation === "configure" && input.luna) { errors.push("Unexpected automatic diagnosis"); return r.abort(); }
+      // Only the on-demand feedback is synthetic. All answer writes use the real host.
+      if (operation === "check-work") {
+        workChecks.push(input);
+        return r.respond({ status: 200, contentType: "application/json", body: JSON.stringify({ result: workFeedback }) });
+      }
+    }
     return r.continue();
   });
   const goto = route => page.goto(origin + route, { waitUntil: "domcontentloaded", timeout: 120_000 });
@@ -214,6 +229,68 @@ try {
   await page.setViewport({ width: 412, height: 820, isMobile: true });
   await wait("今日安排");
   assert.ok(await page.$eval(".lh-foundations", element => element.scrollWidth <= element.clientWidth + 1));
+
+  // A learner can ask about work in progress while automatic diagnosis is off.
+  await page.setViewport({ width: 1340, height: 940, isMobile: false });
+  await wait("今日安排");
+  const beforeWork = fs.readFileSync(file, "utf8");
+  const automatic = await page.evaluate(async () => {
+    const response = await fetch("/api/plugins/foundations/call", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ operation: "snapshot" }),
+    });
+    return !!(await response.json()).result.profile.luna;
+  });
+  assert.equal(automatic, false);
+  await click("调整");
+  await page.waitForSelector(".fd-luna-toggle");
+  assert.equal(await page.$eval(".fd-luna-toggle", el => (el.matches("input") ? el : el.querySelector("input")).checked), false);
+  await click("取消");
+  await click("学习路线");
+  await click("分数与比例");
+  await click("挑战变式");
+  await page.waitForSelector(".fd-work summary");
+  assert.match(await page.$eval(".fd-work summary", el => el.textContent), /写下思路/);
+  const prompt = await page.$eval(".fd-question", el => el.getAttribute("aria-label"));
+  const [, done, remaining] = prompt.match(/已下载 (\d+) MB，还剩 (\d+) MB/);
+  const answerField = ".fd-answers input.fd-input";
+  await page.type(answerField, done + "/");
+  await page.click(".fd-work summary");
+  const work = "我把已下载的和剩下的加起来了，还不确定接下来谁除以谁。";
+  await page.type(".fd-work textarea", work);
+  assert.equal(workChecks.length, 0);
+  await click("帮我看思路");
+  await wait(workFeedback.reason);
+  await wait(workFeedback.tip);
+  assert.equal(workChecks.length, 1);
+  assert.equal(workChecks[0].work, work);
+  assert.equal(await page.$(".fd-drill .fd-key"), null);
+  assert.equal(await page.$eval(".fd-question", el => el.getAttribute("aria-label")), prompt);
+  assert.equal(await page.$eval(answerField, el => el.value), done + "/");
+  assert.equal(fs.readFileSync(file, "utf8"), beforeWork);
+  const total = Number(done) + Number(remaining);
+  await page.type(answerField, String(total));
+  await click("提交答案");
+  await page.waitForSelector(".fd-drill .fd-key");
+  const checked = JSON.parse(fs.readFileSync(file, "utf8").slice(beforeWork.length).trim());
+  assert.equal(checked.input, done + "/" + total);
+  assert.equal(checked.correct, true);
+  assert.equal(checked.hinted, true);
+  assert.equal(checked.work, work);
+
+  // An exact tenfold mismatch must select a place-value check even offline.
+  await click("结束本轮");
+  await click("分数与比例");
+  await click("挑战变式");
+  const nextPrompt = await page.$eval(".fd-question", el => el.getAttribute("aria-label"));
+  const [, downloaded, left] = nextPrompt.match(/已下载 (\d+) MB，还剩 (\d+) MB/);
+  await page.type(answerField, (10 * Number(downloaded)) + "/" + (Number(downloaded) + Number(left)));
+  await click("提交答案");
+  await wait("正确值的 10 倍");
+  await click("今日计划");
+  await click("继续今日学习");
+  await wait("针对性巩固");
+  await wait("小数位值与数量级");
+  await page.waitForSelector(".fd-drill .fd-answers input.fd-input");
   assert.deepEqual(errors, []);
   console.log("Foundations browser check passed: daily study, formatted math, code, history, cards, draft, lab, narrow view.");
 } catch (error) {

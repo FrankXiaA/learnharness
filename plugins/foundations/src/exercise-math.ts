@@ -65,3 +65,11 @@ export function exerciseMath(skill: Skill, text: string, prompt = false): string
   });
   return pieces;
 }
+
+// Model prose is untrusted. Only convert plain sentences with simple arithmetic
+// to our own math syntax. Other feedback, including code, remains literal text.
+export function adviceMath(skill: Skill, text: string): string {
+  if (skill.track !== "math" || !/\d\s*[/^=×÷]/.test(text) ||
+    !/^[\p{Script=Han}0-9 ，。！？：“”‘’、；（）()=+−×÷^/.%\-]+$/u.test(text)) return text;
+  return exerciseMath(skill, text.replace(/\^([−-]\d+)/g, "^($1)"));
+}

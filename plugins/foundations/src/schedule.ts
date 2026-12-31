@@ -1,4 +1,5 @@
 import type { Kind } from "./bank";
+import type { Checkpoint } from "./checkpoint.ts";
 
 export type Attempt = {
   skillId: string;
@@ -8,7 +9,8 @@ export type Attempt = {
   correct: boolean;
   hinted: boolean;
   elapsedMs: number;
-  mode: "diagnostic" | "warmup" | "practice" | "review";
+  mode: "diagnostic" | "warmup" | "practice" | "review" | "correction";
+  checkpoint?: Checkpoint;
   error?: string;
   input: string;
   seed: number;
@@ -98,6 +100,8 @@ export function summarize(attempts: readonly Attempt[], foundation: boolean): Pr
   let transferred = false;
 
   for (const a of attempts) {
+    // A check of one operation cannot promote or reset the entire skill.
+    if (a.checkpoint) continue;
     advance(schedule, a);
     if (!a.hinted) results.push(a.correct);
     if (a.hinted || !a.correct) {

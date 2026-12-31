@@ -5,11 +5,21 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { mathFromMarkdown } from "mdast-util-math";
 import { math } from "micromark-extension-math";
 import { grade, question, skills } from "../src/bank.ts";
-import { exerciseMath } from "../src/exercise-math.ts";
+import { adviceMath, exerciseMath } from "../src/exercise-math.ts";
 import { skillById } from "../src/plan.ts";
 
 const prompt = (id: string, seed = 1) =>
   exerciseMath(skillById.get(id)!, question(id, seed, "standard").prompt, true);
+
+test("assistant prose can typeset simple arithmetic but never activates untrusted markup", () => {
+  const skill = skillById.get("powers")!;
+  assert.ok(adviceMath(skill, "检查10^-4是否等于1/(10^4)。").includes("\\frac{1}{10^{4}}"));
+  assert.ok(adviceMath(skill, "先算10^-4。").includes("10^{-4}"));
+  for (const text of ["1/2 [点这里](file:notes)", "1/2 \\href{bad}{链接}", "1/2 $x$", "1/2 <img>"]) {
+    assert.equal(adviceMath(skill, text), text);
+  }
+  assert.equal(adviceMath(skillById.get("c-basics")!, "1/2"), "1/2");
+});
 
 test("multi-digit bounds, grouped powers, stacked fractions and matrix orientation survive formatting", () => {
   assert.match(prompt("arithmetic"), /\\frac\{1\}\{2\} \+ \\frac\{1\}\{4\}/);

@@ -247,25 +247,52 @@ function fraction(a: number, b: number): string {
 	return b === u ? String(a / u) : `${a / u}/${b / u}`;
 }
 
-// Accept exact decimal/fraction equivalents. Never evaluate learner input or
-// round near misses into correct responses. A zero denominator is invalid.
+// The exponent is a bounded integer token, never a learner-supplied expression.
+// Move the decimal point with powers of ten so long mantissas remain exact.
+function decimalRatio(mantissa: string, exponent = "0", percent = false): [bigint, bigint] | null {
+	const exp = BigInt(exponent);
+	if (exp < -128n || exp > 128n) return null;
+	const places = mantissa.split(".")[1]?.length ?? 0;
+	const shift = exp - BigInt(places) - (percent ? 2n : 0n);
+	const digits = BigInt(mantissa.replace(".", ""));
+	return shift < 0n ? [digits, 10n ** -shift] : [digits * 10n ** shift, 1n];
+}
+
 function ratio(raw: string): [bigint, bigint] | null {
 	if (raw.length > 128) return null;
 	// Limit compatibility conversion to normal typing forms. In particular
 	// NFKC alone would silently turn 2² into 22 or the mixed number 1½ into 11/2.
-	if (!/^[+＋−－-]?(?:[¼½¾⅐-⅞]|[0-9０-９.．/／⁄+＋−－\s-]+)$/u.test(raw.trim())) return null;
+	if (!/^[+＋−－-]?(?:[¼½¾⅐-⅞]|[0-9０-９.．/／⁄+＋−－eEｅＥ^＾()（）%％\s-]+)$/u.test(raw.trim())) return null;
 	const value = raw.normalize("NFKC").replaceAll("−", "-").replaceAll("⁄", "/").trim();
 	const pair = /^([+-]?\d+)\s*\/\s*([+-]?\d+)$/.exec(value);
 	if (pair) return BigInt(pair[2]!) === 0n ? null : [BigInt(pair[1]!), BigInt(pair[2]!)];
-	if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value)) return null;
-	const places = value.split(".")[1]?.length ?? 0;
-	return [BigInt(value.replace(".", "")), 10n ** BigInt(places)];
+	const power = /^([+-]?)10\s*\^\s*(?:([+-]?\d{1,3})|\(\s*([+-]?\d{1,3})\s*\))$/.exec(value);
+	if (power) return decimalRatio(power[1] + "1", power[2] ?? power[3]);
+	// Only a decimal literal can carry a percent sign. "1/2%" and "10^-2%"
+	// leave it ambiguous whether the divisor or the exponent is a percentage.
+	const decimal = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE]([+-]?\d{1,3}))?(\s*%)?$/.exec(value);
+	return decimal ? decimalRatio(decimal[1]!, decimal[2], !!decimal[3]) : null;
+}
+
+/** Describe exact numerical relationships, without guessing how the learner
+ * got there. A reciprocal takes precedence when it is also a 100× difference. */
+export function numericComparison(expected: string, input: string) {
+	const target = ratio(expected), actual = ratio(input);
+	if (!target || !actual) return "invalid";
+	const want = target[0] * actual[1], got = actual[0] * target[1];
+	if (got === want) return "equal";
+	if (got === -want) return "sign";
+	if (actual[0] * target[0] === actual[1] * target[1]) return "reciprocal";
+	if (got === want * 10n) return "too-large-10";
+	if (got * 10n === want) return "too-small-10";
+	if (got === want * 100n) return "too-large-100";
+	if (got * 100n === want) return "too-small-100";
+	return "other";
 }
 
 export function grade(q: Question, input: string): boolean {
 	if (q.choices) return input.trim() === q.answer;
-	const actual = ratio(input), expected = ratio(q.answer);
-	return !!actual && !!expected && actual[0] * expected[1] === expected[0] * actual[1];
+	return numericComparison(q.answer, input) === "equal";
 }
 
 function foundation(id: string, n: number, kind: Kind): Question {

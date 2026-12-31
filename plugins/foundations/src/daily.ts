@@ -19,11 +19,26 @@ function pendingSignals(state: Snapshot, signals: NativeSignal[], now: number) {
   const pending = new Map<string, NativeSignal>();
   for (const signal of signals) {
     const p = state.progress[signal.skillId];
-    if (!p || signal.at > now || signal.at <= (p.last?.at ?? 0)) continue;
+    if (!p || signal.at > now || signal.at <= (p.assessedAt ?? 0)) continue;
     if (signal.source === "quiz" && signal.correct) continue;
     if (signal.at >= (pending.get(signal.skillId)?.at ?? 0)) pending.set(signal.skillId, signal);
   }
   return [...pending.values()].sort((a, b) => b.at - a.at);
+}
+
+// Ledger order resolves answers recorded in the same millisecond. A later
+// answer to either the source or the target retires the old suggestion.
+function pendingCorrections(state: Snapshot, overdue: Set<string>, now: number) {
+  const pending = new Map<string, Step>();
+  for (const source of Object.values(state.progress).sort((a, b) => b.lastIndex - a.lastIndex)) {
+    const row = source.last, step = row?.diagnosis?.followup;
+    if (!row || !step || row.mode === "correction" || row.at > now) continue;
+    const target = state.progress[step.skillId];
+    if (!target || target.lastIndex > source.lastIndex || pending.has(step.skillId)) continue;
+    if (overdue.has(row.skillId) || overdue.has(step.skillId)) continue;
+    pending.set(step.skillId, step);
+  }
+  return [...pending.values()];
 }
 
 // Rebuild the next action from the two authoritative histories. No persisted
@@ -34,6 +49,7 @@ export function dailyPlan(state: Snapshot, cards: CardQueue | null, signals: Nat
   const card = cards?.ticket;
   const pending = pendingSignals(state, signals, now);
   const overdue = new Set(reviews.map(r => r.skillId));
+  const corrections = pendingCorrections(state, overdue, now);
   const repair = pending.filter(s => (!s.correct || s.hinted) && !overdue.has(s.skillId));
   const independent = new Set(pending.filter(s => s.correct && !s.hinted).map(s => s.skillId));
   const base = plan(state, now, independent);
@@ -47,7 +63,7 @@ export function dailyPlan(state: Snapshot, cards: CardQueue | null, signals: Nat
 
   const drills = state.activity.filter(a => a.mode === "practice");
   const warm = warmup(state, now).filter(s => !independent.has(s.skillId));
-  const warmed = state.activity.filter(a => a.mode !== "practice" && math(a.skillId));
+  const warmed = state.activity.filter(a => a.mode !== "practice" && a.mode !== "correction" && math(a.skillId));
   const mathDrills = drills.filter(a => math(a.skillId));
   const codeDrills = drills.filter(a => !math(a.skillId));
   const warmLeft = Math.max(0, warm.length - warmed.length);
@@ -78,6 +94,7 @@ export function dailyPlan(state: Snapshot, cards: CardQueue | null, signals: Nat
       return { type: "card", ticket: card, label: "卡片复习" };
     }
     if (due) return { type: "skill", mode: "review", step: due, label: "到期复测" };
+    if (corrections.length) return { type: "skill", mode: "correction", step: corrections[0]!, label: "针对性巩固" };
     const transfer = transfers[0];
     const gap = repair[0] ?? transfer;
     if (gap) return { type: "skill", mode: "review",
@@ -107,5 +124,6 @@ export function dailyPlan(state: Snapshot, cards: CardQueue | null, signals: Nat
   }
   const next = choose();
   return { ...base, next, timeUp, completed, elapsed, warmLeft, mathLeft, codeLeft,
-    diagnostics: diagnostics.length, repairs: repair.length + transfers.length, cardCount: cards?.remaining ?? 0 };
+    diagnostics: diagnostics.length, corrections: corrections.length,
+    repairs: repair.length + transfers.length, cardCount: cards?.remaining ?? 0 };
 }

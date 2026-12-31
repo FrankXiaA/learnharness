@@ -63,6 +63,7 @@ export function factMath(skillId: string, field: "question" | "answer", raw: str
 export function studyFacts(rows: Entry[]) {
   const streak = new Map<string, number>();
   for (const row of rows) {
+    if (row.checkpoint) continue;
     const prior = streak.get(row.skillId) ?? 0;
     streak.set(row.skillId, row.correct && !row.hinted ? 0 : prior + 1);
   }
