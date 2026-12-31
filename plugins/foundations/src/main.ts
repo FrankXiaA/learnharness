@@ -144,23 +144,25 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     const { due, days, minutes, focus, coding, paper } = plan(state, now);
     const left = state.remaining.length;
     const next = orderedReviews(state)[0];
-    const warm = warmup(state);
+    const warm = warmup(state, now);
+    // The queue is re-ranked from current evidence, so keep the newly due
+    // items at the front even when resuming a partly finished warmup.
+    const remainingWarmup = warm.slice(0, warm.length - (state.today.warmup % warm.length));
     const test = () => start("diagnostic", state.remaining.map(skillId => ({ skillId, kind: "standard" })));
     const recap = () => start("review", reviewSteps(state, Date.now()));
-    const warmStart = () => start("warmup", warm.slice(state.today.warmup % warm.length));
+    const warmStart = () => start("warmup", remainingWarmup);
     const intro = el("section", "fd-hero");
     const copy = el("div");
     const heading = due.length ? due.length + " 项到期复习" : left ? "找到你的起点" : "今天练习" + focus.title;
     const detail = due.length ? "先独立回忆，再看解析。最早到期的是「" + due[0]!.title + "」。"
-      : left ? "从分数、指数和对数开始，再试试 C 与 Python。不限时，不会的题可以直接跳过并查看讲解。"
+      : left ? "先试试基础数学、C、Linux 和 Python。不限时，遇到不会的题可以跳过并查看讲解。"
       : "按先修关系和最近的独立作答推荐。先理解原理，再做变式。";
     const cta = due.length ? button("开始复习  →", recap, "primary")
       : left ? button((left === diagnostic.length ? "开始诊断" : "继续诊断") + "  ·  " + left + " 题  →", test, "primary")
       : button("进入学习  →", () => skillPage(focus), "primary");
     const date = new Date(now).toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "long" });
     copy.append(el("div", "fd-kicker", date + (days > 0 ? "   /   距开课 " + days + " 天" : "   /   学期训练")),
-      el("h1", "", heading), el("p", "", detail), group(cta, button("练习 log 与 ln", () => start("practice",
-        ["logs", "ln", "logs", "ln", "logs", "ln"].map((skillId, i) => ({ skillId, kind: i < 2 ? "standard" : i < 4 ? "explain" : "transfer" }))), "plain")));
+      el("h1", "", heading), el("p", "", detail), group(cta, button("选择练习主题", () => open("学习路线"), "plain")));
     const summary = el("aside", "fd-summary");
     summary.append(metric(String(state.today.count), "今日作答"), metric(String(state.today.independentCorrect), "独立答对"),
       metric(String(skills.filter(s => (state.progress[s.id]!.level ?? 0) >= 3).length) + " / " + skills.length, "达到 L3 及以上"),
@@ -174,7 +176,8 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
       row.append(el("span", "fd-time", minutes[n] + " 分钟"), el("strong", "", label), line(description), el("span", "fd-arrow", "→"));
       list.append(row);
     }
-    block(0, "数学热身", "指数与对数、代数、近期知识和错题变式 · " + warm.length + " 题", warmStart);
+    block(0, "数学热身", (state.history.length ? "按薄弱项、复习时间和近期练习选题" : "混合练习各项数学基础") +
+      " · " + (remainingWarmup.length < warm.length ? "剩余 " : "") + remainingWarmup.length + " 题", warmStart);
     block(1, "概念学习", focus.title, () => skillPage(focus));
     block(2, "纸笔推导", paper.title + " · 先写步骤，再提交结果", () => start("practice", practice(paper.id, "explain")));
     block(3, "编程练习", coding.title + " · 读代码并预测结果", () => skillPage(coding));

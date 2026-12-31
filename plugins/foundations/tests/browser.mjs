@@ -84,6 +84,10 @@ try {
   assert.equal(plugin.status, "active", JSON.stringify(plugin));
   await goto("/plugins/foundations/today");
   await wait("开始诊断");
+  assert.doesNotMatch(await page.$eval(".fd-hero", node => node.textContent), /log 与 ln|对数/);
+  await click("选择练习主题");
+  await wait("数学基础");
+  await click("今日计划");
   assert.equal(fs.existsSync(file), false);
   if (process.env.FOUNDATIONS_SCREENSHOT) await page.screenshot({ path: process.env.FOUNDATIONS_SCREENSHOT });
   await click("开始诊断");

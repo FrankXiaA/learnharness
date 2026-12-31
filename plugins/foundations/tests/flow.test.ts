@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PluginBackendContext, PluginWriteScope } from "learnharness-plugin-api";
 import { activate, submit } from "../src/backend.ts";
-import { question } from "../src/bank.ts";
+import { question, skills } from "../src/bank.ts";
 import {
   daysLeft, defaults, diagnostic, missing, orderedReviews, plan, practice, reviewSteps, skillById,
   snapshot, variant, warmup, type Entry, type Snapshot, type Submission,
@@ -186,24 +186,59 @@ test("daily counters reset at local midnight while bounded history leaves all-ti
   assert.equal(state.progress.logs!.level, 3);
 });
 
-test("warmups balance arithmetic, powers, recent math and historical mistakes, excluding code", () => {
-  const { files } = memory();
-  submit(files, response(1, { skillId: "ln", input: "" }), start);
-  submit(files, response(2, { skillId: "c-basics", input: "" }), start);
-  const { state } = submit(files, response(3, { skillId: "notation" }), start);
-  const tasks = warmup(state);
-  assert.equal(tasks.length, 20);
-  for (let i = 0; i < tasks.length; i += 4) {
-    assert.ok(["powers", "logs", "ln"].includes(tasks[i]!.skillId));
-    assert.ok(["arithmetic", "algebra"].includes(tasks[i + 1]!.skillId));
-    assert.ok(["notation", "ln"].includes(tasks[i + 2]!.skillId));
-    assert.equal(tasks[i + 3]!.skillId, "ln");
+test("every math foundation gets one diagnostic and equal warmup coverage on a cold start", () => {
+  const foundationIds = skills.filter(s => s.track === "math" && s.foundation).map(s => s.id);
+  assert.deepEqual(diagnostic, [...foundationIds, "c-basics", "pointers", "linux", "python"]);
+  const state = snapshot([], defaults, start);
+  for (const [minutes, size] of [[15, 4], [72, 8], [180, 20], [720, 20]] as const) {
+    const tasks = warmup({ ...state, profile: { ...defaults, minutes } }, start);
+    assert.equal(tasks.length, size);
+    assert.ok(tasks.every(t => foundationIds.includes(t.skillId)));
+    const counts = foundationIds.map(id => tasks.filter(t => t.skillId === id).length);
+    assert.ok(Math.max(...counts) - Math.min(...counts) <= 1);
+    assert.equal(new Set(tasks.slice(0, foundationIds.length).map(t => t.skillId)).size, Math.min(size, foundationIds.length));
   }
-  assert.equal(warmup({ ...state, profile: { ...defaults, minutes: 15 } }).length, 4);
+});
+
+test("warmups adapt to observed gaps, recent math and prior errors while excluding programming", () => {
+  const { files } = memory();
+  submit(files, response(1, { skillId: "functions", input: "" }), start);
+  submit(files, response(2, { skillId: "c-basics", input: "" }), start);
+  submit(files, response(3, { skillId: "notation" }), start);
+  const { state } = submit(files, response(4, { skillId: "vectors" }), start);
+  const tasks = warmup(state, start);
+  assert.equal(tasks.length, 20);
+  const frequency = (id: string) => tasks.filter(t => t.skillId === id).length;
+  assert.equal(tasks[0]!.skillId, "functions");
+  assert.ok(frequency("functions") > frequency("notation"));
+  assert.ok(frequency("notation") > frequency("logs"));
+  assert.ok(frequency("vectors") > 0);
+  assert.ok(tasks.every((t, i) => t.skillId !== tasks[i - 1]?.skillId && skillById.get(t.skillId)!.track === "math"));
+  const recovered = submit(files, response(5, { skillId: "functions" }), start + 10 * minute).state;
+  assert.equal(recovered.progress.functions!.level, 3);
+  assert.equal(warmup(recovered, start + 10 * minute)[0]!.skillId, "functions");
   const step = practice("notation")[0]!;
   const next = variant(step, state, 3);
   assert.notEqual(next.q.prompt, state.progress.notation!.last!.prompt);
   assert.deepEqual(next.q, question(step.skillId, next.seed, step.kind));
+});
+
+test("due math comes first and warmup answers advance each delayed checkpoint only once", () => {
+  const { files } = memory();
+  const answer = (n: number, offset: number, changes: Partial<Submission> = {}) =>
+    submit(files, response(n, { skillId: "notation", mode: "warmup", ...changes }), start + offset).state;
+  answer(1, 0);
+  answer(2, day);
+  answer(3, 3 * day, { kind: "explain" });
+  const ready = answer(4, 7 * day - minute, { skillId: "algebra", input: "" });
+  const steps = warmup(ready, start + 7 * day);
+  assert.deepEqual(steps[0], { skillId: "notation", kind: "transfer" });
+  assert.deepEqual(ready.progress.notation!.retentionDays, [1, 3]);
+  const submitted = answer(5, 7 * day, steps[0]);
+  assert.equal(plan(submitted, start + 7 * day).due.length, 0);
+  const repeated = answer(6, 7 * day + minute);
+  assert.deepEqual(repeated.progress.notation!.retentionDays, [1, 3, 7]);
+  assert.equal(repeated.progress.notation!.dueAt, start + 14 * day);
 });
 
 test("plans respect prerequisites, calendar days, available minutes and a growing review queue", () => {

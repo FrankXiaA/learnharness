@@ -73,7 +73,7 @@ const method = `用中文授课，保留英文术语。先确认课程和具体�
 18-613 从代码阅读、画内存关系到独立实现、测试和解释调试输出。不要在本机自动运行代码。
 18-665 先画区域或写出事件，再逐步检查积分限、密度、代数和数值结果。
 18-661 按直觉、纸笔推导、NumPy 实现、改变参数实验、陌生数据迁移的顺序开展。
-对数练习从“底数的多少次方”开始，区分乘积与和，最后联系似然。`;
+根据独立作答暴露的薄弱项选择练习内容。学习者举例提到的概念不自动获得更高优先级。`;
 
 export function activate(ctx: PluginBackendContext) {
   const scope = <T>(fn: (files: PluginWriteScope) => T) => ctx.storage.withWriteScope(fn, { signal: ctx.signal });

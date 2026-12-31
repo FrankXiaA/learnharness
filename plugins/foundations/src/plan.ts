@@ -5,7 +5,9 @@ export type Submission = Pick<Attempt, "skillId" | "mode" | "kind" | "input" | "
 export type Entry = Attempt & { id: string; version: 1; answer: string; explanation: string };
 export type Profile = { minutes: number; term: string };
 export const defaults: Profile = { minutes: 180, term: "2027-01-19" };
-export const diagnostic = ["arithmetic", "algebra", "powers", "logs", "ln", "functions", "notation", "c-basics", "pointers", "linux", "python"];
+const mathSkills = skills.filter(s => s.track === "math");
+const foundations = mathSkills.filter(s => s.foundation).map(s => s.id);
+export const diagnostic = [...foundations, "c-basics", "pointers", "linux", "python"];
 export const skillById = new Map(skills.map(s => [s.id, s]));
 export type Evidence = Progress & { count: number; last: Entry | null; prompts: string[] };
 export type Snapshot = {
@@ -99,19 +101,30 @@ export function reviewSteps(state: Snapshot, now: number): Step[] {
   });
 }
 
-export function warmup(state: Snapshot): Step[] {
-  const recent = [...new Set(state.history.map(a => a.skillId).filter(id => skillById.get(id)?.track === "math"))];
-  const errors = [...new Set(state.mistakes.map(a => a.skillId).filter(id => skillById.get(id)?.track === "math"))];
-  const groups = [["powers", "logs", "ln"], ["algebra", "arithmetic"], recent.length ? recent : ["functions", "notation"], errors.length ? errors : ["logs", "algebra", "powers", "ln"]];
-  const count = Math.min(5, Math.max(1, Math.round(state.profile.minutes / 36)));
-  const result: Step[] = [];
-  for (let i = 0; i < count; i++) {
-    groups.forEach((group, j) => {
-      const id = group[i % group.length]!;
-      const p = state.progress[id]!;
-      const kind = j === 3 && (p.level ?? 0) >= 3 ? "transfer" : i > 0 && i % 3 === 0 ? "explain" : "standard";
-      result.push({ skillId: id, kind });
-    });
+export function warmup(state: Snapshot, now = Date.now()): Step[] {
+  const count = 4 * Math.min(5, Math.max(1, Math.round(state.profile.minutes / 36)));
+  // Use each due skill's actual checkpoint once, even when shared by courses.
+  const result = reviewSteps(state, now).filter(step => skillById.get(step.skillId)?.track === "math").slice(0, count);
+  const recent = new Set(state.history.filter(a => skillById.get(a.skillId)?.track === "math").slice(0, 5).map(a => a.skillId));
+  const errors = new Set(state.mistakes.map(a => a.skillId));
+  const candidates = mathSkills.map(({ id, foundation }) => {
+    const level = state.progress[id]!.level;
+    const weak = level !== null && level < 3;
+    const missed = errors.has(id) && (level ?? 0) < 4;
+    const weight = (foundation ? 2 : 0) + (weak ? 2 : 0) + Number(missed) + Number(recent.has(id));
+    return { id, weight, used: Number(result.some(step => step.skillId === id)) };
+  }).filter(s => s.weight > 0);
+
+  // Equal weights rotate evenly on a cold start. Evidence adds practice
+  // without giving an extra review checkpoint or repeating a skill in a row.
+  while (result.length < count) {
+    const choices = candidates.filter(s => s.id !== result.at(-1)?.skillId);
+    const next = choices.sort((a, b) => (a.used + 1) / a.weight - (b.used + 1) / b.weight)[0] ?? candidates[0];
+    if (!next) break;
+    const level = state.progress[next.id]!.level ?? 0;
+    const kind = next.used % 3 === 1 ? "explain" : next.used % 3 === 2 && level >= 3 ? "transfer" : "standard";
+    result.push({ skillId: next.id, kind });
+    next.used++;
   }
   return result;
 }
