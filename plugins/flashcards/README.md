@@ -36,7 +36,15 @@ only `dist/`, refuses symlinked `dist/` or misplaced `dist/data/`, and preserves
 
 ## Use
 
-Open Flashcards from its stacked-card icon in the sidebar. Select propositions in the real host knowledge picker, run preflight, then confirm generation. It uses the current cheap model slot unless you set a plugin-specific override; calls can incur cost. Graph selection is manual; there are no automatic generation triggers. Each successful chunk adds useful missing cues without replacing existing cards or resetting schedules. Navigation does not cancel work. Failed/interrupted targets require an explicit new generation attempt.
+When Foundations is enabled, **开始今日学习** can draw from this library. It uses the same FSRS queue, deck limits and review history as a library review. Answer the question from memory, reveal the answer and rate it once. A missed card returns when its learning or relearning step is due. The daily planner counts ratings and recorded review time since local midnight. Older reviews without timing contribute to the count only. The configured study-day start still governs FSRS and deck limits.
+
+After repeated mistakes or hints on a skill, Foundations can add one built-in concept card to **基础训练 · 易忘知识点**. This deck starts with a limit of three new cards per study day. The card contains the curated question and answer. Personal responses stay in Foundations. Matching questions reuse the existing card. Editing or deleting the card prevents it from being created again for that skill.
+
+Use **卡片库** in the sidebar to organize cards, add material or review a specific selection.
+
+After two consecutive missed or assisted attempts on one skill, starting or continuing daily study can add a short, prewritten concept card to **基础训练 · 易忘知识点**. The default limit for that deck is three new facts per study day. A matching question is reused. Edits and deletions are respected. This works locally without model calls and does not copy a learner's answer into the deck.
+
+To generate cards, select propositions in the knowledge picker, run preflight, then confirm generation. It uses the current cheap model slot unless you set a plugin-specific override. Calls can incur cost. Graph selection is manual. Each successful chunk adds useful missing cues without replacing existing cards or resetting schedules. Navigation does not cancel work. Failed or interrupted targets require an explicit new generation attempt.
 
 First-generation cards join a deck named after their original source. Initial names use public chat titles or notes-file basenames; host imported-source rename overrides are not yet exposed by the learning reader. Rename collections locally, create custom decks and change memberships without changing core sources. One proposition can occur in multiple decks while keeping one collection, schedule and history. Keep at least one membership when changing memberships. Deletion is a separate, explicit operation that removes Flashcards content, never learning-graph nodes.
 

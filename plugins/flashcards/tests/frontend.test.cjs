@@ -202,6 +202,7 @@ test('native library, host placements, explicit preflight and no navigation canc
     assert.equal(placement.location, 'sidebar');
     assert.equal(h.registrations.some(r => r.location === 'graph' || r.id === 'open-graph'), false);
     const action = h.registrations.find(r => r.id === placement.actionId);
+    assert.equal(action.name, '卡片库');
     const icon = document.createElement('div'); icon.innerHTML = action.icon;
     assert.ok(icon.querySelector('svg'), 'sidebar action supplies SVG card artwork');
     assert.ok(icon.querySelector('svg path, svg rect, svg polyline'), 'sidebar icon is not an empty SVG');

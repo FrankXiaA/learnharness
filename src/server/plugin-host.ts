@@ -319,6 +319,15 @@ export function createPluginHost(deps: PluginHostDependencies) {
 		const result = serial.then(fn); serial = result.catch(() => {}); return result;
 	};
 	const get = (id: string) => { const pkg = packages.get(id); if (!pkg) throw new PluginHostError(404, `Unknown plugin: ${id}`); return pkg; };
+	async function call(id: string, operation: string, input?: unknown): Promise<unknown> {
+		assertOpen();
+		const pkg = get(id), activation = pkg.activation;
+		if (!pkg.info.enabled || !activation?.ready || !live(pkg, activation)) throw new PluginHostError(409, "Plugin is disabled or unavailable");
+		if (!operationId.test(operation)) throw new PluginHostError(400, "Invalid plugin operation id");
+		const handler = activation.handlers.get(operation);
+		if (!handler) throw new PluginHostError(404, `Unknown plugin operation: ${operation}`);
+		return handler(input);
+	}
 	const live = (pkg: Package, activation: Activation) => !disposed && (pkg.info.origin === "core" || communityEnabled) && pkg.activation === activation && !activation.controller.signal.aborted;
 
 	function invalidateActivation(pkg: Package, activation: Activation) {
@@ -423,6 +432,20 @@ export function createPluginHost(deps: PluginHostDependencies) {
 				cleanup(() => services.workers.dispose());
 				const ctx: PluginBackendContext = {
 					manifest, directory: pkg.directory, dataDirectory, signal: activation.controller.signal, cleanup, ...services,
+					...(pkg.info.origin === "core" && manifest.id === "foundations" ? {
+						async reviewCards(operation: Parameters<NonNullable<PluginBackendContext["reviewCards"]>>[0], input?: unknown) {
+							requireLive();
+							if (!["daily-queue", "reveal-review", "rate-review", "ensure-study-facts"].includes(operation)) throw new PluginHostError(400, "Unsupported card operation");
+							const library = packages.get("flashcards");
+							if (!library || library.info.origin !== "core" || !library.info.enabled) {
+								if (operation === "daily-queue" || operation === "ensure-study-facts") return null;
+								throw new PluginHostError(409, "Flashcards is disabled");
+							}
+							const result = await call(library.info.id, operation, input);
+							requireLive();
+							return result;
+						},
+					} : {}),
 					storage: createPluginStorage({
 						resolveRoot: () => safePluginDataDirectory(directory, manifest.id, coreData),
 						authFile: deps.authFile ?? AUTH_FILE,
@@ -1619,15 +1642,7 @@ export function createPluginHost(deps: PluginHostDependencies) {
 			});
 		},
 		refresh: () => enqueue(async () => { assertOpen(); await initializeInternal(); await discover(readState(stateFile)); change(); }),
-		async call(id: string, operation: string, input?: unknown): Promise<unknown> {
-			assertOpen();
-			const pkg = get(id), activation = pkg.activation;
-			if (!pkg.info.enabled || !activation?.ready || !live(pkg, activation)) throw new PluginHostError(409, "Plugin is disabled or unavailable");
-			if (!operationId.test(operation)) throw new PluginHostError(400, "Invalid plugin operation id");
-			const handler = activation.handlers.get(operation);
-			if (!handler) throw new PluginHostError(404, `Unknown plugin operation: ${operation}`);
-			return handler(input);
-		},
+		call,
 		async convertDocument(id: string, request: Request): ReturnType<PluginFrontendContext["documents"]["toMarkdown"]> {
 			assertOpen();
 			const pkg = get(id), activation = pkg.activation;

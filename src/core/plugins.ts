@@ -426,6 +426,10 @@ export interface PluginBackendContext {
 	cleanup(dispose: PluginCleanup): void;
 	/** Read-only native learning records; not a programmable core-data write API. */
 	learning: PluginLearningData;
+	/** Optional bridge from bundled Foundations to bundled Flashcards. A missing
+	 * or disabled library returns null on queue reads. Flashcards retains sole
+	 * ownership of scheduling, ticket validation and writes. */
+	reviewCards?(operation: "daily-queue" | "reveal-review" | "rate-review" | "ensure-study-facts", input?: unknown): Promise<unknown>;
 	/** Host-authenticated raw model requests, scoped to activation; can incur cost. */
 	inference: PluginInference;
 	/** Persistent plugin conversations, not native data/chats sessions. */
@@ -864,6 +868,9 @@ export interface PluginFrontendContext {
 		pathname(): string;
 		/** Navigate to a native session by ID; does not create or run a session. */
 		openSession(id: string): void;
+		/** Open a new, editable session draft in this window. Text stays off the
+		 * URL. Only the learner's send can create the session or run a model. */
+		openDraft?(mode: ChatKind, text: string): void;
 		/** Navigate to the host home page. */
 		openHome(): void;
 		/** Navigate to this plugin's registered view ID, not another plugin's view. */

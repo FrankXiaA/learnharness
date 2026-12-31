@@ -18,6 +18,7 @@ import { StatsBar } from "@/components/stats-bar";
 import { ChainTableOverlay } from "@/components/chain-table.tsx";
 import { ComposerActions, NodePickerControl } from "@/components/composer-actions";
 import { OPENING_PROMPT_FAILURE } from "@/components/opening-prompt";
+import { takePluginDraft } from "./plugin-session-draft";
 import { SessionStarter } from "@/components/start-session";
 import type { CaptureClipboardSubmission } from "./plugin-submission-adapters";
 import type { ChatKind, ChatSettings, GraphSnapshot, PluginSessionKindId, PluginSessionShape } from "@/src/core";
@@ -279,9 +280,10 @@ export function DraftShell({
 /** A plugin kind's draft facts: label and availability, plus its shape and
  *  record while available. */
 export interface DraftKind { label: string | null; pluginName: string; available: boolean; shape?: PluginSessionShape; record?: string }
-export function NewSession({ initialConfigured, mode = "teach", initialKind }: {
+export function NewSession({ initialConfigured, mode = "teach", initialKind, draftId }: {
 	initialConfigured: boolean;
 	mode?: ChatKind;
+	draftId?: string;
 	/** Plugin kinds: the server's first-paint resolution (page.tsx). */
 	initialKind?: DraftKind;
 }) {
@@ -311,6 +313,11 @@ export function NewSession({ initialConfigured, mode = "teach", initialKind }: {
 	};
 	const [busy, setBusy] = useState(false);
 	const startingRef = useRef<AbortController | null>(null);
+	useLayoutEffect(() => {
+		if (!draftId) return;
+		const draft = takePluginDraft(draftId, mode);
+		if (draft && !textRef.current && !startingRef.current) applyText(draft);
+	}, [draftId, mode]);
 	useLayoutEffect(() => () => startingRef.current?.abort(), []);
 	const starterRef = useRef(new SessionStarter());
 	const [startError, setStartError] = useState(false);

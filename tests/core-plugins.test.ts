@@ -6,11 +6,11 @@ import { test, type TestContext } from "node:test";
 import { createPluginHost, type PluginHostDependencies } from "../src/server/plugin-host.ts";
 import type { PluginBackendContext } from "../src/core/plugins.ts";
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, ids = ["official", "missing"]) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "lh-core-host-"));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const directory = path.join(root, "data", "plugins");
-	const core = { directory: path.join(root, "app", "core-plugins"), dataDirectory: path.join(root, "data", "core-plugin-data"), ids: ["official", "missing"] };
+	const core = { directory: path.join(root, "app", "core-plugins"), dataDirectory: path.join(root, "data", "core-plugin-data"), ids };
 	const deps: PluginHostDependencies = { directory, core, appVersion: "0.4.1", createServices() {
 		return { agents: { dispose() {} }, workers: { dispose() {} } } as unknown as ReturnType<PluginHostDependencies["createServices"]>;
 	} };
@@ -25,6 +25,34 @@ function fixture(t: TestContext) {
 	const host = createPluginHost(deps); t.after(() => host.dispose());
 	return { root, directory, core, deps, pkg, host };
 }
+
+test("the daily card bridge is limited to live bundled plugins and a fixed operation set", async t => {
+	const f = fixture(t, ["foundations", "flashcards"]);
+	f.pkg("foundations", "core");
+	f.pkg("flashcards", "core", `exports.activate = ctx => {
+		ctx.handle("context", () => ctx);
+		ctx.handle("daily-queue", () => ({ remaining: 2 }));
+		ctx.handle("rate-review", value => value);
+	}`);
+	f.pkg("third-party", "community");
+	await f.host.initialize();
+	await f.host.setEnabled("foundations", true);
+	const ctx = await f.host.call("foundations", "context") as PluginBackendContext;
+	assert.ok(ctx.reviewCards);
+	assert.equal(await ctx.reviewCards("daily-queue"), null);
+	await assert.rejects(ctx.reviewCards("rate-review"), /disabled/);
+	await f.host.setEnabled("flashcards", true);
+	await f.host.setCommunityEnabled(true);
+	await f.host.setEnabled("third-party", true);
+	for (const id of ["third-party", "flashcards"]) {
+		assert.equal((await f.host.call(id, "context") as PluginBackendContext).reviewCards, undefined);
+	}
+	assert.deepEqual(await ctx.reviewCards("daily-queue"), { remaining: 2 });
+	assert.deepEqual(await ctx.reviewCards("rate-review", { ticketId: "test" }), { ticketId: "test" });
+	await assert.rejects(ctx.reviewCards("context" as "daily-queue"), /Unsupported/);
+	await f.host.setEnabled("foundations", false);
+	await assert.rejects(ctx.reviewCards("daily-queue"), /no longer active/);
+});
 
 test("core packages load directly, default disabled, and never create data or evaluate disabled code", async t => {
 	const f = fixture(t); const code = f.pkg("official", "core", "throw Error('disabled code evaluated')");

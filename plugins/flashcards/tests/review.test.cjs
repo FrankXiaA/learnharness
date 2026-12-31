@@ -350,19 +350,24 @@ test('reopen and host close suppress late question and reveal responses', async 
   } finally { h.dispose(); }
 });
 
-test('failed ratings preserve diagnostics and stable per-rating transport retry identities', async () => {
+test('failed ratings preserve diagnostics and stable per-rating transport retry identities', async t => {
+  let now = +new Date(2026, 0, 2, 12);
+  t.mock.method(Date, 'now', () => now);
   const h = await setup();
   try {
     h.controller.open({}); await flush(); h.click('Reveal answer'); await flush();
     h.overrides['rate-review'] = async () => { throw new Error('Save unavailable'); };
+    now += 4567;
     h.click('Good · 10m'); await flush();
     assert.ok(h.footer.textContent.includes('Save unavailable'));
     assert.equal(h.card.textContent.includes('Save unavailable'), false);
     assert.equal(h.card.contains(h.footer.querySelector('button')), false);
+    now += 1234;
     h.click('Hard · 5m'); await flush();
     h.click('Good · 10m'); await flush();
     const rates = h.calls.filter(([operation]) => operation === 'rate-review').map(([, input]) => input);
     assert.equal(rates[0].requestId, rates[2].requestId);
+    assert.deepEqual(rates.map(r => r.elapsedMs), [4567, 5801, 4567]);
     assert.notEqual(rates[0].requestId, rates[1].requestId);
     assert.match(rates[0].requestId, /^[0-9a-f-]{36}$/);
     h.click('Retry next card'); await flush();

@@ -307,6 +307,85 @@ test('activation forgets legacy orphaned file sources rather than recreating del
   assert.deepEqual(h.state().decks.map(d => d.id), [keep.id]);
 });
 
+const studyFact = skillId => ({ skillId, name: `Name ${skillId}`, question: `Question ${skillId}`, answer: `Answer ${skillId}` });
+
+test('study facts enter the shared queue once, respecting user edits, renegotiated limits and deletion across restarts', async t => {
+  const h = harness(t, graph());
+  const ensure = (...facts) => h.call('ensure-study-facts', { facts });
+  const facts = ['algebra', 'c-basics', 'python', 'powers'].map(studyFact);
+  assert.deepEqual(await ensure(...facts, facts[0]), { added: 4 });
+  const before = h.disk(), [deck] = before.decks;
+  assert.equal(before.decks.length, 1);
+  assert.equal(deck.name, '基础训练 · 易忘知识点');
+  assert.equal(deck.newLimit, 3);
+  assert.equal(deck.propositionIds.length, 4);
+  assert.equal(before.creationReceipts.length, 4);
+  assert.ok(Object.values(before.propositions).every(p => p.origin === 'manual' && p.schedule.reps === 0 && p.cues.length === 1));
+  assert.deepEqual(before.reviews, []);
+  assert.equal(h.workers.starts, 0);
+  assert.equal(h.catalogReads, 0);
+  assert.equal((await h.call('daily-queue')).remaining, 3);
+  assert.deepEqual(await ensure(...facts), { added: 0 });
+  assert.deepEqual(h.disk(), before);
+
+  const p = before.propositions[deck.propositionIds[0]];
+  await h.call('save-cue', { propositionId: p.id, cueId: p.cues[0].id, version: p.version, question: 'My question', answer: 'My answer' });
+  await h.call('save-deck', { id: deck.id, name: 'My own deck', newLimit: 1 });
+  h.activate();
+  assert.deepEqual(await ensure(...facts, studyFact('linux')), { added: 1 });
+  assert.equal(h.disk().decks.length, 1);
+  assert.equal(h.disk().decks[0].name, 'My own deck');
+  assert.equal(h.disk().decks[0].newLimit, 1);
+  assert.equal(h.disk().propositions[p.id].cues[0].question, 'My question');
+  await h.call('delete-deck', { id: deck.id });
+  h.activate();
+  const deleted = h.disk();
+  assert.deepEqual(await ensure(...facts, studyFact('linux')), { added: 0 });
+  assert.deepEqual(h.disk(), deleted);
+  assert.deepEqual(deleted.decks, []);
+  assert.equal(JSON.stringify(deleted).includes('Question algebra'), false);
+});
+
+test('study facts reuse matching cues across decks and skills without modifying review history or answers', async t => {
+  const h = harness(t);
+  const fact = studyFact('arithmetic');
+  await h.generate(cards('p1', fact.question));
+  await h.grade({}, 4);
+  const before = h.disk();
+  const input = { facts: [fact, { ...fact, skillId: 'two' }] };
+  assert.deepEqual(await h.call('ensure-study-facts', input), { added: 0 });
+  const after = h.disk();
+  assert.deepEqual(after.decks, before.decks);
+  assert.deepEqual(after.propositions, before.propositions);
+  assert.deepEqual(after.reviews, before.reviews);
+  assert.equal(after.creationReceipts.length, 2);
+  assert.ok(after.creationReceipts.every(r => r.propositionId === 'p1'));
+  await h.call('delete-deck', { id: before.decks[0].id });
+  h.activate();
+  const deleted = h.disk();
+  assert.deepEqual(await h.call('ensure-study-facts', input), { added: 0 });
+  assert.deepEqual(h.disk(), deleted);
+});
+
+test('invalid or empty study facts never write and failed batches are safely retryable', async t => {
+  const h = harness(t, graph());
+  const ensure = facts => h.call('ensure-study-facts', { facts });
+  const fact = studyFact('algebra');
+  assert.deepEqual(await ensure([]), { added: 0 });
+  for (const facts of [null, {}, [null], Array(33).fill(fact)]) await assert.rejects(ensure(facts));
+  for (const patch of [{ skillId: 'Bad' }, { skillId: 'a/' }, { skillId: 'a3' }, { skillId: '' }, { question: '' }, { answer: 3 }, { name: ' ' }]) {
+    await assert.rejects(ensure([fact, { ...fact, ...patch }]));
+  }
+  assert.deepEqual(fs.readdirSync(h.directory), []);
+  const rename = t.mock.method(fs, 'renameSync', () => { throw new Error('Synthetic study save failure'); });
+  try { await assert.rejects(ensure([fact]), /Synthetic study save failure/); }
+  finally { rename.mock.restore(); }
+  assert.deepEqual(fs.readdirSync(h.directory), []);
+  assert.deepEqual(h.state().decks, []);
+  assert.deepEqual(await ensure([fact, { ...fact, skillId: 'another' }]), { added: 1 });
+  assert.equal(h.disk().creationReceipts.length, 2);
+});
+
 test('manual creation atomically makes a local target and first cue in the chosen deck without graph writes or model calls', async t => {
   const h = harness(t, graph()); await h.call('create-deck', { name: 'Handwritten' });
   h.catalog.slots = {}; h.resolveCatalog = () => { throw new Error('Manual creation must not resolve a model'); };
@@ -810,6 +889,96 @@ test('review hides answer until reveal, requires reveal, and grading is idempote
   const after = h.state();
   await h.call('rate-review', { ticketId: ticket.id, rating: 3, requestId });
   assert.deepEqual(h.state(), after);
+  assert.equal(h.disk().reviews.length, 1);
+});
+
+test('daily queue shares one FSRS rating with the library, including reveal and durable retry checks', async t => {
+  const now = +new Date(2026, 0, 2, 12);
+  t.mock.method(Date, 'now', () => now);
+  const h = harness(t, graph());
+  assert.deepEqual(await h.call('daily-queue'), { ticket: null, remaining: 0, todayCount: 0, todayMs: 0 });
+  const { decks } = await h.call('create-deck', { name: 'Local' });
+  const manual = await h.call('create-card', { deckId: decks[0].id, name: 'Name', question: 'Q', answer: 'SECRET', requestId: 'one' });
+  const library = (await h.call('next-review')).ticket;
+  const before = h.disk(), daily = await h.call('daily-queue');
+  const { ticket } = daily;
+  assert.deepEqual(ticket, { id: ticket.id, propositionId: manual.propositionId, cueId: manual.cueId, question: 'Q', propositionName: 'Name', dueAt: now, isNew: true });
+  assert.equal(daily.remaining, 1);
+  assert.equal(JSON.stringify(daily).includes('SECRET'), false);
+  assert.notEqual(ticket.id, library.id);
+  assert.deepEqual(await h.call('daily-queue'), daily);
+  const request = { ticketId: ticket.id, rating: 1, requestId: 'daily-1', elapsedMs: 7321 };
+  await assert.rejects(h.call('rate-review', request), /Reveal/);
+  const revealed = await h.call('reveal-review', { ticketId: ticket.id });
+  assert.equal(revealed.answer, 'SECRET');
+  assert.equal(revealed.intervals[1], 60000);
+  for (const elapsedMs of [0, -1, 1.5, '2', null, 86400001]) {
+    await assert.rejects(h.call('rate-review', { ...request, elapsedMs }), /duration/);
+  }
+  assert.deepEqual(h.disk(), before);
+  assert.deepEqual(await h.call('rate-review', request), { ok: true });
+  await assert.rejects(h.call('reveal-review', { ticketId: library.id }), /changed elsewhere/);
+  h.activate();
+  assert.deepEqual(await h.call('rate-review', request), { ok: true });
+  await assert.rejects(h.call('rate-review', { ...request, rating: 4 }), /different work/);
+  assert.deepEqual(await h.call('daily-queue'), { ticket: null, nextDue: now + 60000, remaining: 0, todayCount: 1, todayMs: 7321 });
+  assert.equal((await h.call('next-review')).nextDue, now + 60000);
+  assert.equal(h.disk().reviews.length, 1);
+  assert.equal(h.disk().propositions[manual.propositionId].schedule.reps, 1);
+  assert.equal(JSON.stringify(h.disk().reviews).includes('SECRET'), false);
+});
+
+test('daily queue keeps shared deck limits, archives and relearning steps in sync with the library', async t => {
+  let now = +new Date(2026, 0, 2, 12);
+  t.mock.method(Date, 'now', () => now);
+  const h = harness(t, graph('p1', 'p2', 'p3'));
+  await h.generate(cards('p1', 'First', 'Another'), cards('p2', 'New'), cards('p3', 'Archived'));
+  const { decks: [a, b] } = await h.call('create-deck', { name: 'Shared' });
+  await h.call('set-memberships', { propositionId: 'p1', deckIds: [a.id, b.id] });
+  for (const { id } of [a, b]) await h.call('save-deck', { id, newLimit: 1 });
+  h.graph = graph('p1', 'p2');
+  assert.equal((await h.call('daily-queue')).remaining, 1);
+  await h.grade({ propositionIds: ['p1'] }, 4);
+  assert.equal((await h.call('daily-queue')).remaining, 0);
+  now += 30 * 86400000;
+  const { ticket, remaining } = await h.call('daily-queue');
+  assert.equal(remaining, 2);
+  assert.equal(ticket.propositionId, 'p1');
+  assert.equal(ticket.isNew, false);
+  assert.ok(ticket.dueAt < now);
+  await h.call('reveal-review', { ticketId: ticket.id });
+  await h.call('rate-review', { ticketId: ticket.id, rating: 1, requestId: 'forgot', elapsedMs: 100 });
+  const queued = await h.call('daily-queue');
+  assert.equal(queued.remaining, 1);
+  assert.equal(queued.ticket.propositionId, 'p2');
+  assert.equal(queued.nextDue, now + 600000, 'relearning remains visible while new cards are available');
+  now = queued.nextDue;
+  const repeat = await h.call('daily-queue');
+  assert.equal(repeat.ticket.cueId, ticket.cueId);
+  assert.equal(repeat.ticket.dueAt, now);
+  assert.equal(repeat.ticket.isNew, false);
+  await h.grade({}, 4);
+  await assert.rejects(h.call('reveal-review', { ticketId: repeat.ticket.id }), /changed elsewhere/);
+  assert.equal((await h.call('daily-queue')).ticket.id, queued.ticket.id, 'the pending new card resumes after the due review');
+});
+
+test('daily accounting follows local midnight while dayStart still controls deck admissions', async t => {
+  let now = +new Date(2026, 0, 2, 23, 59);
+  t.mock.method(Date, 'now', () => now);
+  const h = harness(t, graph('p1', 'p2'));
+  const [deck] = (await h.generate(cards('p1', 'One'), cards('p2', 'Two'))).decks;
+  await h.call('save-deck', { id: deck.id, newLimit: 1 });
+  await h.grade({}, 4);
+  assert.deepEqual(await h.call('daily-queue'), { ticket: null, remaining: 0, todayCount: 1, todayMs: 0 });
+  now = +new Date(2026, 0, 3, 0);
+  assert.deepEqual(await h.call('daily-queue'), { ticket: null, remaining: 0, todayCount: 0, todayMs: 0 });
+  now = +new Date(2026, 0, 3, 4);
+  const { ticket } = await h.call('daily-queue');
+  assert.equal(ticket.propositionId, 'p2');
+  await h.call('reveal-review', { ticketId: ticket.id });
+  await h.call('save-settings', { retention: .95 });
+  await assert.rejects(h.call('rate-review', { ticketId: ticket.id, rating: 3, requestId: 'stale' }), /changed elsewhere/);
+  assert.notEqual((await h.call('daily-queue')).ticket.id, ticket.id);
   assert.equal(h.disk().reviews.length, 1);
 });
 

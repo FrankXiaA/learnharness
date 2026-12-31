@@ -1,8 +1,11 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { question, similar, skills, type Kind, type Skill } from "./bank.ts";
 import { renderLab } from "./lab.ts";
+import { dailyPlan, type CardQueue, type CardTicket, type DailyStep } from "./daily.ts";
+import type { NativeSignal } from "./native.ts";
+import { openStudySession } from "./handoff.ts";
 import {
-  diagnostic, missing, orderedReviews, plan, practice, reviewSteps, skillById, variant, warmup,
+  missing, orderedReviews, plan, practice, reviewSteps, skillById, variant,
   type Entry, type Evidence, type Snapshot, type Step, type Submission,
 } from "./plan.ts";
 
@@ -26,12 +29,18 @@ function percent(n: number | null) { return n === null ? "—" : Math.round(n * 
 function seconds(n: number | null) { return n === null ? "—" : (n / 1000).toFixed(1) + " 秒"; }
 
 export function activate(ctx: PluginFrontendContext) {
-  ctx.registerView({ id: "today", name: "Foundations · 基础训练", mount: (container, signal) => mount(ctx, container, signal) });
-  ctx.registerAction({ id: "open", name: "基础训练", run: () => ctx.app.openView("today") });
+  // Consume the sidebar intent only after a live mount has finished loading.
+  // Plain links and reloads can still show the dashboard without starting work.
+  const launch: { requested: boolean; begin?: Action } = { requested: false };
+  ctx.registerView({ id: "today", name: "今日学习", mount: (container, signal) => mount(ctx, container, signal, launch) });
+  ctx.registerAction({ id: "open", name: "开始今日学习", run: () => {
+    if (launch.begin) launch.begin();
+    else { launch.requested = true; ctx.app.openView("today"); }
+  } });
   ctx.placeAction({ id: "sidebar", actionId: "open", location: "sidebar" });
 }
 
-function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: AbortSignal) {
+function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: AbortSignal, launch: { requested: boolean; begin?: Action }) {
   const doc = container.ownerDocument;
   const win = doc.defaultView!;
   function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") {
@@ -67,6 +76,12 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
   root.append(nav, main);
   container.append(root);
   let state: Snapshot;
+  let cards: CardQueue | null = null;
+  let signals: NativeSignal[] = [];
+  let libraryFailed = false;
+  let day = new Date().toDateString();
+  let dailyActive = false;
+  const agenda = () => dailyPlan(state, cards, signals, Date.now());
   let current: Page = "今日计划";
   let busy = false;
   let refresh: Action | undefined;
@@ -77,7 +92,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     refresh = poll;
     main.replaceChildren();
     nav.replaceChildren(...pages.map(name => {
-      const count = name === "复习与错题" ? plan(state, Date.now()).due.length : 0;
+      const count = name === "复习与错题" ? plan(state, Date.now()).due.length + (cards?.remaining ?? 0) : 0;
       const item = button(name + (count ? " · " + count : ""), () => open(name), "tab");
       if (name === current) item.setAttribute("aria-current", "page");
       return item;
@@ -86,6 +101,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
   }
   function open(page: Page) {
     if (busy) return;
+    dailyActive = false;
     current = page;
     root.scrollIntoView({ block: "start", behavior: "instant" });
     if (page === "今日计划") home();
@@ -99,16 +115,56 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     alert.append(el("span", "", error instanceof Error ? error.message : "读写学习记录失败。"), button("重试", () => { alert.remove(); retry(); }));
     main.prepend(alert);
   }
-  async function load() {
-    const revision = generation;
+  async function readCards(prepare = false) {
     try {
-      const result = await ctx.call<Snapshot>("snapshot");
-      if (signal.aborted || generation !== revision) return;
-      state = result;
-      home();
-    } catch (error) {
-      if (!signal.aborted && generation === revision) problem(error, load);
+      cards = await ctx.call<CardQueue | null>("daily-queue", { prepare });
+      libraryFailed = false;
+    } catch {
+      cards = null;
+      libraryFailed = true;
     }
+  }
+  async function load(begin = false) {
+    if (busy) return;
+    busy = true;
+    try {
+      const [result, history] = await Promise.all([
+        ctx.call<Snapshot>("snapshot"), ctx.call<NativeSignal[]>("study-signals"), readCards(begin || launch.requested),
+      ]);
+      if (signal.aborted) return;
+      state = result;
+      signals = history;
+      day = new Date().toDateString();
+      if (begin || launch.requested) {
+        launch.requested = false;
+        dispatch();
+      } else if (current === "复习与错题") reviews();
+      else home();
+    } catch (error) {
+      if (!signal.aborted) problem(error, () => load(begin));
+    } finally { busy = false; }
+  }
+  const begin = () => {
+    if (!dailyActive && !busy) void load(true);
+  };
+  launch.begin = begin;
+  async function advanceDay() {
+    if (busy || signal.aborted) return;
+    if (day !== new Date().toDateString()) return load(true);
+    busy = true;
+    try {
+      const last = state.history[0];
+      await readCards(!!last && (!last.correct || last.hinted));
+      if (!signal.aborted) dispatch();
+    } finally { busy = false; }
+  }
+  function tutorButtons(s: Skill, mistake?: Entry) {
+    const buttons = group();
+    if (ctx.app.openDraft) {
+      const open = (mode: "tutor" | "practice") => openStudySession(ctx, mode, s, state.progress[s.id], mistake);
+      buttons.append(button("请 AI 讲解", () => open("tutor"), "plain"), button("去 Practice 练习", () => open("practice"), "plain"));
+    }
+    return buttons;
   }
 
   function configure() {
@@ -139,52 +195,121 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
   }
 
   function home() {
+    dailyActive = false;
     clear(home);
-    const now = Date.now();
-    const { due, days, minutes, focus, coding, paper } = plan(state, now);
-    const left = state.remaining.length;
-    const next = orderedReviews(state)[0];
-    const warm = warmup(state, now);
-    // The queue is re-ranked from current evidence, so keep the newly due
-    // items at the front even when resuming a partly finished warmup.
-    const remainingWarmup = warm.slice(0, warm.length - (state.today.warmup % warm.length));
-    const test = () => start("diagnostic", state.remaining.map(skillId => ({ skillId, kind: "standard" })));
-    const recap = () => start("review", reviewSteps(state, Date.now()));
-    const warmStart = () => start("warmup", remainingWarmup);
+    const today = agenda();
+    const { next, days, focus, coding, due, repairs, diagnostics, completed, cardCount, timeUp } = today;
     const intro = el("section", "fd-hero");
     const copy = el("div");
-    const heading = due.length ? due.length + " 项到期复习" : left ? "找到你的起点" : "今天练习" + focus.title;
-    const detail = due.length ? "先独立回忆，再看解析。最早到期的是「" + due[0]!.title + "」。"
-      : left ? "先试试基础数学、C、Linux 和 Python。不限时，遇到不会的题可以跳过并查看讲解。"
-      : "按先修关系和最近的独立作答推荐。先理解原理，再做变式。";
-    const cta = due.length ? button("开始复习  →", recap, "primary")
-      : left ? button((left === diagnostic.length ? "开始诊断" : "继续诊断") + "  ·  " + left + " 题  →", test, "primary")
-      : button("进入学习  →", () => skillPage(focus), "primary");
-    const date = new Date(now).toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "long" });
+    const heading = next?.type === "card" ? next.label : next?.mode === "diagnostic" && !state.history.length ? "找到你的起点" : next ? skillById.get(next.step.skillId)!.title
+      : timeUp ? "今天的学习时间已用完" : "今日安排已完成";
+    const detail = !next ? "已保存今天的记录。下次开始时，会先检查新到期的内容。"
+      : next.type === "card" ? "先在心里回忆，再翻面评分。系统会安排下一题。"
+      : next.mode === "diagnostic" ? "从基础数学、C、Linux 和 Python 找到起点。遇到不会的题可以跳过并查看讲解。"
+      : next.label + " · " + (next.mode === "review" ? "先独立作答，检验上次学过的内容。" : "根据先修关系和最近的独立作答选题。");
+    const date = new Date().toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "long" });
+    const actions = group();
+    if (next) actions.append(button(completed ? "继续今日学习  →" : "开始今日学习  →", begin, "primary"));
+    actions.append(button("选择练习主题", () => open("学习路线"), "plain"));
     copy.append(el("div", "fd-kicker", date + (days > 0 ? "   /   距开课 " + days + " 天" : "   /   学期训练")),
-      el("h1", "", heading), el("p", "", detail), group(cta, button("选择练习主题", () => open("学习路线"), "plain")));
+      el("h1", "", heading), el("p", "", detail), actions);
     const summary = el("aside", "fd-summary");
-    summary.append(metric(String(state.today.count), "今日作答"), metric(String(state.today.independentCorrect), "独立答对"),
-      metric(String(skills.filter(s => (state.progress[s.id]!.level ?? 0) >= 3).length) + " / " + skills.length, "达到 L3 及以上"),
-      metric(String(due.length), "待复习"));
+    summary.append(metric(String(state.today.count), "今日答题"), metric(String(state.today.independentCorrect), "独立答对"),
+      metric(String(cards?.todayCount ?? 0), "卡片评分"), metric(String(Math.floor(today.elapsed / 60_000)) + " 分", "已用时间"));
     intro.append(copy, summary);
     const head = group(title("今日安排"), button(state.profile.minutes + " 分钟 · 调整", configure, "plain"));
     head.classList.add("spread");
-    const list = el("div", "fd-panel fd-list");
-    function block(n: number, label: string, description: string, action: Action) {
-      const row = button("", action, "list-item");
-      row.append(el("span", "fd-time", minutes[n] + " 分钟"), el("strong", "", label), line(description), el("span", "fd-arrow", "→"));
+    const list = el("ol", "fd-panel fd-list");
+    function block(label: string, description: string, total: number) {
+      const row = el("li", "fd-block");
+      row.append(el("strong", "", label), line(description), tag(total ? (timeUp ? "待续 " : "剩余 ") + total : "✓"));
       list.append(row);
     }
-    block(0, "数学热身", (state.history.length ? "按薄弱项、复习时间和近期练习选题" : "混合练习各项数学基础") +
-      " · " + (remainingWarmup.length < warm.length ? "剩余 " : "") + remainingWarmup.length + " 题", warmStart);
-    block(1, "概念学习", focus.title, () => skillPage(focus));
-    block(2, "纸笔推导", paper.title + " · 先写步骤，再提交结果", () => start("practice", practice(paper.id, "explain")));
-    block(3, "编程练习", coding.title + " · 读代码并预测结果", () => skillPage(coding));
-    block(4, "复测与回顾", due.length ? due.length + " 个知识点已到期" : next ? "下次复习 · " + dueLabel(state.progress[next.id]!.dueAt) : "先答一题，生成复习时间表", () => open("复习与错题"));
+    if (cardCount || due.length || repairs) {
+      block("记忆与复测", [cardCount && cardCount + " 张卡片", due.length && due.length + " 项技能到期",
+        repairs && repairs + " 项会话复测"].filter(Boolean).join(" · "), cardCount + due.length + repairs);
+    }
+    if (diagnostics) block("起点诊断", "每个知识点只测一次，数学题会计入热身", diagnostics);
+    block("数学热身", "混合练习，优先巩固最近出错的知识点", today.warmLeft);
+    block("概念与推导", focus.title, today.mathLeft);
+    block("编程练习", coding.title, today.codeLeft);
     main.append(intro, head, list);
-    if (due.length && left) main.append(button("继续起点诊断 · 剩余 " + left + " 题", test));
-    main.append(line("18-665 和 18-661 共用数学进度，18-613 侧重 C 与系统。18-989 不安排专项预习。"));
+    const skillDue = orderedReviews(state).map(s => state.progress[s.id]!.dueAt!).find(at => at > Date.now());
+    const upcoming = Math.min(cards?.nextDue ?? Infinity, skillDue ?? Infinity);
+    main.append(line((Number.isFinite(upcoming) ? "下次复习 · " + dueLabel(upcoming) + "。 " : "") +
+      "每次提交后自动保存并调整后续安排。18-665 和 18-661 共用数学进度。"));
+    if (libraryFailed) main.append(group(line("暂时读不到卡片库，仍可继续技能练习。"), button("重新读取", () => load(), "plain")));
+  }
+
+  function dailyHeader(label: string) {
+    const { completed } = agenda();
+    const header = group(tag(label + "  ·  今日已完成 " + completed + " 项"),
+      button("暂停学习", () => open("今日计划"), "plain"));
+    header.classList.add("spread");
+    return header;
+  }
+  function dispatch() {
+    current = "今日计划";
+    const { next } = agenda();
+    if (!next) { home(); return; }
+    dailyActive = true;
+    if (next.type === "card") { showCard(next.ticket, next.label); return; }
+    const drill = () => start(next.mode, [next.step], next);
+    if (!next.lesson) { drill(); return; }
+    clear();
+    const s = skillById.get(next.step.skillId)!;
+    const panel = el("section", "fd-panel fd-narrow");
+    panel.append(dailyHeader(next.label), el("h1", "", s.title), el("p", "fd-prose", s.lesson),
+      el("p", "fd-example", s.example), group(button("合上例题，开始练习  →", drill, "primary")), tutorButtons(s));
+    main.append(panel);
+  }
+
+  function showCard(ticket: CardTicket, label: string) {
+    clear();
+    const panel = el("section", "fd-panel fd-narrow");
+    const prompt = el("h1", "fd-question", ticket.question);
+    const reveal = button("显示答案", flip, "primary");
+    const began = performance.now();
+    const requestId = crypto.randomUUID();
+    const ticketId = ticket.id;
+    panel.append(dailyHeader(label), line("先在心里作答，再核对答案。"), prompt, group(reveal));
+    main.append(panel);
+    reveal.focus({ preventScroll: true });
+
+    async function flip() {
+      if (busy) return;
+      busy = reveal.disabled = true;
+      try {
+        const { answer, intervals } = await ctx.call<{ answer: string; intervals: Record<number, number> }>("reveal-review", { ticketId });
+        if (signal.aborted) return;
+        const ratings = group();
+        const interval = (ms: number) => ms >= 86_400_000 ? Math.round(ms / 86_400_000) + " 天"
+          : ms >= 3_600_000 ? Math.round(ms / 3_600_000) + " 小时" : Math.max(1, Math.round(ms / 60_000)) + " 分钟";
+        ["忘记", "困难", "记得", "轻松"].forEach((name, i) => {
+          const rating = i + 1;
+          ratings.append(button(name + " · " + interval(intervals[rating]!), () => rate(rating, ratings)));
+        });
+        panel.replaceChildren(dailyHeader(label), prompt, el("p", "fd-example", answer),
+          line("刚才回忆得怎么样？评分后自动继续。"), ratings);
+      } catch (error) {
+        if (!signal.aborted) problem(error, advanceDay);
+      } finally { busy = false; }
+    }
+    async function rate(rating: number, ratings: HTMLElement, elapsedMs = Math.min(86_400_000, Math.max(1, Math.round(performance.now() - began)))) {
+      if (busy) return;
+      busy = true;
+      ratings.querySelectorAll("button").forEach(b => { b.disabled = true; });
+      try {
+        await ctx.call("rate-review", { ticketId, rating, requestId, elapsedMs });
+      } catch (error) {
+        if (!signal.aborted) {
+          problem(error, () => rate(rating, ratings, elapsedMs));
+          panel.append(button("刷新今日安排", advanceDay, "plain"));
+        }
+        return;
+      } finally { busy = false; }
+      await advanceDay();
+    }
   }
 
   function skillRow(skill: Skill, suffix?: string) {
@@ -225,6 +350,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     panel.append(el("p", "fd-prose", s.lesson), el("p", "fd-example", s.example));
     const drills = (kind: Kind) => () => start("practice", practice(s.id, kind));
     panel.append(group(button("开始练习 · 5 题", drills("standard"), "primary"), button("辨析概念", drills("explain")), button("挑战变式", drills("transfer"))));
+    panel.append(tutorButtons(s));
     const metrics = el("div", "fd-stats");
     metrics.append(metric(String(p.distinct) + " / " + (s.foundation ? 30 : 5), "独立答对的不同题面"),
       metric(percent(p.accuracy), "最近独立正确率"), metric(seconds(p.baselineMs), "个人速度基线"), metric(seconds(p.recentMs), "近期耗时中位数"));
@@ -242,8 +368,11 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     const due = reviewSteps(state, Date.now());
     const ordered = orderedReviews(state);
     const header = group(el("h1", "", "复习时间表"));
-    if (due.length) header.append(button("开始复习 · " + due.length + " 题", () => start("review", due), "primary"));
-    main.append(header, line("按艾宾浩斯遗忘曲线的思路，先密后疏。答错或用提示，10 分钟后重试。提前练习不会推迟复测。"));
+    if (agenda().next) header.append(button("继续今日学习  →", begin, "primary"));
+    main.append(header);
+    if (cards) main.append(line("卡片库 · 今日已评 " + cards.todayCount + " 次，当前可学 " + cards.remaining + " 张。卡片按 FSRS 独立安排，评分后自动更新。"));
+    main.append(title("技能复测"), line("按艾宾浩斯遗忘曲线的思路，先密后疏。答错或用提示，10 分钟后重试。提前练习不会推迟复测。"));
+    if (due.length) main.append(group(button("只练到期技能 · " + due.length + " 题", () => start("review", due))));
     const intervals = el("div", "fd-intervals");
     for (const label of ["20 分钟", "1 天", "3 天", "7 天", "14 天", "30 天", "长期"]) intervals.append(el("span", "", label));
     main.append(intervals);
@@ -265,6 +394,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
       const summary = el("summary", "", skillById.get(a.skillId)!.title + "　·　" + (a.error ?? "使用提示") + "　" + stamp(a.at));
       item.append(summary, el("p", "fd-question", a.prompt), line("作答 " + (a.input || "暂时不会") + "　答案 " + a.answer),
         el("p", "", a.explanation), button("再练一道", () => start("practice", [{ skillId: a.skillId, seed: similar(a.skillId, a.seed, a.kind), kind: a.kind }])));
+      item.append(tutorButtons(skillById.get(a.skillId)!, a));
       main.append(item);
     }
     main.append(title("最近作答"));
@@ -272,7 +402,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
       (a.correct ? a.hinted ? "提示后答对" : "独立答对" : "待巩固") + "　" + seconds(a.elapsedMs)));
   }
 
-  function start(mode: Submission["mode"], tasks: Task[]) {
+  function start(mode: Submission["mode"], tasks: Task[], daily?: DailyStep) {
     let index = 0;
     const completed: Entry[] = [];
     function next() {
@@ -294,11 +424,17 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
         : { seed: step.seed, q: question(step.skillId, step.seed, step.kind) };
       const wrap = el("section", "fd-narrow");
       const panel = el("form", "fd-panel fd-drill");
-      const exit = button("结束本轮", () => { if (!busy) open(current); }, "plain");
-      const top = group(tag(modeName[mode] + "   " + (index + 1) + " / " + tasks.length), exit);
+      const exit = button(daily ? "暂停学习" : "结束本轮", () => { if (!busy) open(current); }, "plain");
+      const top = group(tag(daily ? daily.label + "  ·  今日已完成 " + agenda().completed + " 项"
+        : modeName[mode] + "   " + (index + 1) + " / " + tasks.length), exit);
       top.classList.add("spread");
       const progress = el("progress"); progress.max = tasks.length; progress.value = index;
       progress.setAttribute("aria-label", "本轮已完成题数");
+      if (daily) {
+        progress.max = state.profile.minutes * 60_000;
+        progress.value = agenda().elapsed;
+        progress.setAttribute("aria-label", "今日已用学习时间");
+      }
       const prompt = el("h1", "fd-question", q.prompt);
       prompt.id = "fd-question";
       panel.append(line((step.kind === "transfer" ? "陌生情境" : s.title) + "   /   " + kindName[step.kind]), prompt);
@@ -349,7 +485,8 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
           state = result.state;
           const a = result.row;
           completed.push(a);
-          progress.value = ++index;
+          index++;
+          progress.value = daily ? agenda().elapsed : index;
           const p = state.progress[s.id]!;
           const label = !a.correct ? "需要巩固" : a.hinted ? "提示后答对" : "独立答对";
           const feedback = el("div", a.correct && !a.hinted ? "fd-good" : "fd-retry");
@@ -358,7 +495,8 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
             el("strong", "", "正确答案　" + a.answer), el("p", "fd-prose", a.explanation));
           if (a.error) feedback.append(line("复习重点 · " + a.error));
           feedback.append(line(level(p) + "　·　" + (p.stage === 0 ? "重试 " : "下次复习 ") + dueLabel(p.dueAt)));
-          const advance = button(index < tasks.length ? "下一题  →" : "本轮结果  →", next, "primary");
+          const advance = daily ? button("继续今日学习  →", advanceDay, "primary")
+            : button(index < tasks.length ? "下一题  →" : "本轮结果  →", next, "primary");
           const buttons = group(advance);
           if (!a.correct || a.hinted) {
             buttons.append(button("加练一道变式", () => {
@@ -368,6 +506,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
             const details = el("details", "fd-example");
             details.append(el("summary", "", "回到基础讲解"), el("p", "", s.lesson), el("p", "", s.example));
             feedback.append(details);
+            buttons.append(tutorButtons(s, a));
           }
           panel.onsubmit = event => event.preventDefault();
           panel.replaceChildren(prompt, feedback, buttons);
@@ -383,14 +522,17 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
   main.append(line("正在读取本机学习记录…"));
   void load();
   // Refresh due dates in place without interrupting a learner typing an answer.
-  let day = new Date().toDateString();
   let dueCount = 0;
   const tick = win.setInterval(() => {
     if (!refresh || busy || signal.aborted || !state) return;
     const today = new Date().toDateString();
     const count = plan(state, Date.now()).due.length;
-    if (day !== today) { day = today; void load(); }
+    if (day !== today || (cards?.nextDue ?? Infinity) <= Date.now()) void load();
     else if (dueCount !== count) { dueCount = count; refresh(); }
   }, 15_000);
-  return () => { win.clearInterval(tick); root.remove(); };
+  return () => {
+    if (launch.begin === begin) launch.begin = undefined;
+    win.clearInterval(tick);
+    root.remove();
+  };
 }

@@ -157,7 +157,7 @@ export function createReviewController({ ctx, signal, button, markdown, onRated 
             }
             return;
           }
-          const ticket = result.ticket;
+          const ticket = result.ticket, startedAt = Date.now();
           const { answer, actions, error } = question(ticket, cs, result.remaining === undefined ? undefined : `${result.remaining} ready`);
           let revealButton, retryButton, revealBusy = false, ratingBusy = false;
           const requests = new Map();
@@ -184,12 +184,15 @@ export function createReviewController({ ctx, signal, button, markdown, onRated 
                 focusOwned();
                 ratingBusy = true;
                 ratingButtons.forEach(handle => handle.update({ disabled: true }));
-                if (!requests.has(rating)) requests.set(rating, uuid());
+                if (!requests.has(rating)) requests.set(rating, {
+                  ticketId: ticket.id, rating, requestId: uuid(),
+                  elapsedMs: Math.min(86400000, Math.max(1, Date.now() - startedAt)),
+                });
                 let accepted = false;
                 try {
                   // Do not cancel accepted work when the view closes. A transport
                   // retry of the same rating uses the exact same request identity.
-                  await ctx.call("rate-review", { ticketId: ticket.id, rating, requestId: requests.get(rating) });
+                  await ctx.call("rate-review", requests.get(rating));
                   accepted = true;
                 } catch (cause) {
                   failed(cause);

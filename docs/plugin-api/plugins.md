@@ -338,6 +338,7 @@ export interface PluginBackendContext {
     readonly signal: AbortSignal;
     cleanup(dispose: PluginCleanup): void;
     learning: PluginLearningData;
+    reviewCards?(operation: "daily-queue" | "reveal-review" | "rate-review" | "ensure-study-facts", input?: unknown): Promise<unknown>;
     inference: PluginInference;
     agents: PluginAgentService;
     workers: PluginWorkerService;
@@ -371,6 +372,7 @@ export interface PluginBackendContext {
 - [signal](#pluginbackendcontext-signal)
 - [cleanup](#pluginbackendcontext-cleanup)
 - [learning](#pluginbackendcontext-learning)
+- [reviewCards](#pluginbackendcontext-reviewcards)
 - [inference](#pluginbackendcontext-inference)
 - [agents](#pluginbackendcontext-agents)
 - [workers](#pluginbackendcontext-workers)
@@ -449,6 +451,23 @@ Read-only native learning records; not a programmable core-data write API.
 ```ts
 learning: PluginLearningData;
 ```
+
+### PluginBackendContext reviewCards
+
+Optional bridge from bundled Foundations to bundled Flashcards. A missing
+or disabled library returns null on queue reads. Flashcards retains sole
+ownership of scheduling, ticket validation and writes.
+
+```ts
+reviewCards?(operation: "daily-queue" | "reveal-review" | "rate-review" | "ensure-study-facts", input?: unknown): Promise<unknown>;
+```
+
+| Parameter | Type |
+| --- | --- |
+| `operation` | `"daily-queue" \| "reveal-review" \| "rate-review" \| "ensure-study-facts"` |
+| `input?` | `unknown` |
+
+**Returns:** `Promise<unknown>`.
 
 ### PluginBackendContext inference
 
@@ -1030,6 +1049,7 @@ export interface PluginFrontendContext {
     app: {
         pathname(): string;
         openSession(id: string): void;
+        openDraft?(mode: ChatKind, text: string): void;
         openHome(): void;
         openView(id: string): void;
         openSettings(): void;
@@ -1037,7 +1057,7 @@ export interface PluginFrontendContext {
 }
 ```
 
-**Related types:** [JsonValue](plugin-questions.md#jsonvalue), [PluginAction](plugins.md#pluginaction), [PluginActionPlacement](plugins.md#pluginactionplacement), [PluginCleanup](plugins.md#plugincleanup), [PluginCodeBlockRenderer](plugins.md#plugincodeblockrenderer), [PluginConcludeRenderer](plugin-problems.md#pluginconcluderenderer), [PluginManifest](plugins.md#pluginmanifest), [PluginNotification](plugins.md#pluginnotification), [PluginPageWindowRegistration](plugins.md#pluginpagewindowregistration), [PluginProblemRenderer](plugin-problems.md#pluginproblemrenderer), [PluginQuestionRenderer](plugin-questions.md#pluginquestionrenderer), [PluginRecordView](plugins.md#pluginrecordview), [PluginRegisteredPageWindow](plugins.md#pluginregisteredpagewindow), [PluginRegisteredSidePanel](plugins.md#pluginregisteredsidepanel), [PluginSelectedProblemRenderer](plugin-problems.md#pluginselectedproblemrenderer), [PluginSelectedQuestionRenderer](plugin-questions.md#pluginselectedquestionrenderer), [PluginSelectionAction](plugins.md#pluginselectionaction), [PluginSettingsRegistration](plugins.md#pluginsettingsregistration), [PluginSettingsSchema](plugin-ui.md#pluginsettingsschema), [PluginSidePanelRegistration](plugins.md#pluginsidepanelregistration), [PluginSubmissionInterceptor](plugin-submissions.md#pluginsubmissioninterceptor), [PluginToolRenderer](plugins.md#plugintoolrenderer), [PluginTopBarItem](plugins.md#plugintopbaritem), [PluginTranscriptEntryAction](plugins.md#plugintranscriptentryaction), [PluginTranscriptEntryActionRegistration](plugins.md#plugintranscriptentryactionregistration), [PluginUi](plugin-ui.md#pluginui), [PluginView](plugins.md#pluginview), [PluginWidgetHandle](plugin-ui.md#pluginwidgethandle), [ServerEvent](events.md#serverevent).
+**Related types:** [ChatKind](contracts-chat.md#chatkind), [JsonValue](plugin-questions.md#jsonvalue), [PluginAction](plugins.md#pluginaction), [PluginActionPlacement](plugins.md#pluginactionplacement), [PluginCleanup](plugins.md#plugincleanup), [PluginCodeBlockRenderer](plugins.md#plugincodeblockrenderer), [PluginConcludeRenderer](plugin-problems.md#pluginconcluderenderer), [PluginManifest](plugins.md#pluginmanifest), [PluginNotification](plugins.md#pluginnotification), [PluginPageWindowRegistration](plugins.md#pluginpagewindowregistration), [PluginProblemRenderer](plugin-problems.md#pluginproblemrenderer), [PluginQuestionRenderer](plugin-questions.md#pluginquestionrenderer), [PluginRecordView](plugins.md#pluginrecordview), [PluginRegisteredPageWindow](plugins.md#pluginregisteredpagewindow), [PluginRegisteredSidePanel](plugins.md#pluginregisteredsidepanel), [PluginSelectedProblemRenderer](plugin-problems.md#pluginselectedproblemrenderer), [PluginSelectedQuestionRenderer](plugin-questions.md#pluginselectedquestionrenderer), [PluginSelectionAction](plugins.md#pluginselectionaction), [PluginSettingsRegistration](plugins.md#pluginsettingsregistration), [PluginSettingsSchema](plugin-ui.md#pluginsettingsschema), [PluginSidePanelRegistration](plugins.md#pluginsidepanelregistration), [PluginSubmissionInterceptor](plugin-submissions.md#pluginsubmissioninterceptor), [PluginToolRenderer](plugins.md#plugintoolrenderer), [PluginTopBarItem](plugins.md#plugintopbaritem), [PluginTranscriptEntryAction](plugins.md#plugintranscriptentryaction), [PluginTranscriptEntryActionRegistration](plugins.md#plugintranscriptentryactionregistration), [PluginUi](plugin-ui.md#pluginui), [PluginView](plugins.md#pluginview), [PluginWidgetHandle](plugin-ui.md#pluginwidgethandle), [ServerEvent](events.md#serverevent).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -1072,6 +1092,7 @@ export interface PluginFrontendContext {
 - [app](#pluginfrontendcontext-app)
 - [app.pathname](#pluginfrontendcontext-apppathname)
 - [app.openSession](#pluginfrontendcontext-appopensession)
+- [app.openDraft](#pluginfrontendcontext-appopendraft)
 - [app.openHome](#pluginfrontendcontext-appopenhome)
 - [app.openView](#pluginfrontendcontext-appopenview)
 - [app.openSettings](#pluginfrontendcontext-appopensettings)
@@ -1543,6 +1564,7 @@ Navigation methods are inert after activation expiry and do not await mounts.
 app: {
     pathname(): string;
     openSession(id: string): void;
+    openDraft?(mode: ChatKind, text: string): void;
     openHome(): void;
     openView(id: string): void;
     openSettings(): void;
@@ -1570,6 +1592,22 @@ openSession(id: string): void;
 | Parameter | Type |
 | --- | --- |
 | `id` | `string` |
+
+**Returns:** `void`.
+
+### PluginFrontendContext app.openDraft
+
+Open a new, editable session draft in this window. Text stays off the
+URL. Only the learner's send can create the session or run a model.
+
+```ts
+openDraft?(mode: ChatKind, text: string): void;
+```
+
+| Parameter | Type |
+| --- | --- |
+| `mode` | `ChatKind` |
+| `text` | `string` |
 
 **Returns:** `void`.
 

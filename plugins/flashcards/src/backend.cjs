@@ -239,6 +239,20 @@ function activate(ctx) {
   register('get-catalog', () => ctx.inference.catalog());
   register('save-settings', patch => { change(s => { s.settings = validateSettings(patch, s.settings); }); return view(); });
   register('create-deck', ({ name }) => { change(s => s.decks.push({ id: randomUUID(), name: requiredText(name, 'Deck name').trim(), newLimit: 20, propositionIds: [] })); return view(); });
+  function addManualCue(s, destination, question, answer) {
+    let p;
+    if (destination.deckId) {
+      const d = deck(s, destination.deckId);
+      p = { id: `manual:${randomUUID()}`, origin: 'manual', name: destination.name, statement: '', cues: [], schedule: scheduler.createSchedule(), firstReviewedAt: null, learningCueId: null, version: 0 };
+      s.propositions[p.id] = p; d.propositionIds.push(p.id);
+    } else {
+      p = prop(s, destination.propositionId);
+      if (!isLocal(p) && !graphNow().propositions.some(node => node.id === p.id)) fail('The target is no longer in the graph.');
+    }
+    const cue = { id: randomUUID(), question, answer, latestRating: null };
+    p.cues.push(cue); p.version++;
+    return { propositionId: p.id, cueId: cue.id };
+  }
   function createManualCard(input, newTarget) {
     const requestId = requiredText(input.requestId, 'Request ID');
     const question = requiredText(input.question, 'Question'), answer = requiredText(input.answer, 'Answer');
@@ -252,25 +266,58 @@ function activate(ctx) {
       return { state: view(), propositionId: prior.propositionId, cueId: prior.cueId };
     }
     const created = change(s => {
-      let p;
-      if (newTarget) {
-        const d = deck(s, destination.deckId);
-        p = { id: `manual:${randomUUID()}`, origin: 'manual', name: destination.name, statement: '', cues: [], schedule: scheduler.createSchedule(), firstReviewedAt: null, learningCueId: null, version: 0 };
-        s.propositions[p.id] = p; d.propositionIds.push(p.id);
-      } else {
-        p = prop(s, destination.propositionId);
-        if (!isLocal(p) && !graphNow().propositions.some(node => node.id === p.id)) fail('The target is no longer in the graph.');
-      }
-      const cue = { id: randomUUID(), question, answer, latestRating: null };
-      p.cues.push(cue); p.version++;
+      const ids = addManualCue(s, destination, question, answer);
       s.creationReceipts ??= [];
-      s.creationReceipts.push({ requestId, hash, propositionId: p.id, cueId: cue.id });
-      return { propositionId: p.id, cueId: cue.id };
+      s.creationReceipts.push({ requestId, hash, ...ids });
+      return ids;
     });
     return { state: view(), ...created };
   }
   register('create-card', input => createManualCard(input, true));
   register('create-cue', input => createManualCard(input, false));
+  register('ensure-study-facts', ({ facts }) => {
+    if (!Array.isArray(facts) || facts.length > 32) fail('Expected at most 32 study facts.');
+    if (!facts.length) return { added: 0 };
+    const seen = new Set(store.get().creationReceipts?.map(r => r.requestId));
+    const pending = [];
+    for (const fact of facts) {
+      if (!fact || typeof fact.skillId !== 'string' || !/^[a-z]+(?:-[a-z]+)*$/.test(fact.skillId)) fail('Invalid study skill ID.');
+      const name = requiredText(fact.name, 'Name').trim();
+      const question = requiredText(fact.question, 'Question'), answer = requiredText(fact.answer, 'Answer');
+      const requestId = `foundations:study-fact:${fact.skillId}`;
+      if (seen.has(requestId)) continue;
+      pending.push({ requestId, name, question, answer });
+      seen.add(requestId);
+    }
+    if (!pending.length) return { added: 0 };
+    return change(s => {
+      const questions = new Set(pending.map(f => f.question)), existing = new Map();
+      for (const p of Object.values(s.propositions)) for (const c of p.cues) {
+        if (!c.deleted && questions.has(c.question)) existing.set(c.question, { propositionId: p.id, cueId: c.id });
+      }
+      const deckName = '基础训练 · 易忘知识点';
+      let target = s.decks.find(d => d.id === s.studyFactsDeckId) ?? s.decks.find(d => d.name === deckName);
+      let added = 0;
+      s.creationReceipts ??= [];
+      for (const { requestId, name, question, answer } of pending) {
+        let ids = existing.get(question);
+        if (!ids) {
+          if (!target) {
+            target = { id: randomUUID(), name: deckName, newLimit: 3, propositionIds: [] };
+            s.decks.push(target);
+          }
+          s.studyFactsDeckId = target.id;
+          ids = addManualCue(s, { deckId: target.id, name }, question, answer);
+          existing.set(question, ids);
+          added++;
+        }
+        // Bind the skill even when a learner already wrote the card. A later
+        // edit or deletion must never bring the original wording back.
+        s.creationReceipts.push({ requestId, hash: fingerprint({ requestId }), ...ids });
+      }
+      return { added };
+    });
+  });
   register('save-deck', patch => {
     change(s => {
       const d = deck(s, patch.id);
@@ -511,39 +558,72 @@ function activate(ctx) {
     else if (!scheduler.isDue(p.schedule, now, s.settings.dayStart)) fail('This proposition is not due.');
     return { t, p, c, s };
   }
-  register('next-review', scope => {
-    const s = store.get(), live = liveIds(s), now = Date.now();
+  function reviewPlan(s, scope, now) {
+    const live = liveIds(s);
     const selection = scopeIds(s, scope), used = counts(s, now);
     const candidates = selection.ids.map(id => s.propositions[id]).filter(p => p && live.has(p.id) && reviewCues(p, scope).length);
     const ready = candidates.filter(p => p.schedule.state !== 0 && scheduler.isDue(p.schedule, now, s.settings.dayStart));
     ready.sort((a, b) => ((a.schedule.state === 1 || a.schedule.state === 3) ? 0 : 1) - ((b.schedule.state === 1 || b.schedule.state === 3) ? 0 : 1) || a.schedule.due - b.schedule.due);
-    let p = ready[0], admittingDeckId = null;
-    if (!p) {
-      for (const d of selection.decks) {
-        if (used[d.id] >= d.newLimit) continue;
-        p = candidates.find(p => p.schedule.state === 0 && d.propositionIds.includes(p.id));
-        if (p) { admittingDeckId = d.id; break; }
+    // Simulate admission once for both entry points. No usage or cue choices
+    // are committed until a card is actually reviewed.
+    let first = ready.length ? { p: ready[0], admittingDeckId: null } : null;
+    const introduced = new Set();
+    for (const d of selection.decks) for (const candidate of candidates) {
+      if (used[d.id] >= d.newLimit) break;
+      if (candidate.schedule.state !== 0 || introduced.has(candidate.id) || !d.propositionIds.includes(candidate.id)) continue;
+      introduced.add(candidate.id);
+      first ??= { p: candidate, admittingDeckId: d.id };
+      for (const id of memberships(s, candidate.id)) used[id]++;
+    }
+    let nextDue;
+    for (const { schedule } of candidates) {
+      if ([1, 3].includes(schedule.state) && schedule.due > now && (nextDue === undefined || schedule.due < nextDue)) nextDue = schedule.due;
+    }
+    return { first, remaining: ready.length + introduced.size, nextDue };
+  }
+  const dailyTickets = new Map();
+  function issueTicket(s, scope, now, { p, admittingDeckId }, daily = false) {
+    const active = reviewCues(p, scope);
+    const settingsHash = reviewConfiguration(s.settings), day = scheduler.studyDay(now, s.settings.dayStart);
+    // Dashboard refreshes should neither reroll a cue nor allocate a new
+    // ticket each time. Library sessions still own independent tickets.
+    const prior = daily && tickets.get(dailyTickets.get(p.id));
+    const reused = prior && prior.version === p.version &&
+      prior.settingsHash === settingsHash && prior.day === day && prior.admittingDeckId === admittingDeckId &&
+      active.find(c => c.id === prior.cueId);
+    const chosen = reused || ([1, 3].includes(p.schedule.state) && active.find(c => c.id === p.learningCueId)) || scheduler.chooseCue(active);
+    const id = reused ? prior.id : randomUUID();
+    if (!reused) {
+      tickets.set(id, { id, propositionId: p.id, cueId: chosen.id, version: p.version, settingsHash, day, scope: structuredClone(scope), admittingDeckId, revealed: false });
+      if (daily) {
+        if (prior) tickets.delete(prior.id);
+        dailyTickets.set(p.id, id);
       }
     }
-    if (!p) {
-      const future = candidates.filter(p => [1, 3].includes(p.schedule.state) && p.schedule.due > now).map(p => p.schedule.due);
-      return { ticket: null, ...(future.length ? { nextDue: Math.min(...future) } : {}), remaining: 0 };
+    return { id, propositionId: p.id, cueId: chosen.id, question: chosen.question, propositionName: p.name };
+  }
+  register('next-review', scope => {
+    const s = store.get(), now = Date.now();
+    const { first, remaining, nextDue } = reviewPlan(s, scope, now);
+    if (!first) return { ticket: null, ...(nextDue === undefined ? {} : { nextDue }), remaining };
+    return { ticket: issueTicket(s, scope, now, first), remaining };
+  });
+  register('daily-queue', () => {
+    const s = store.get(), now = Date.now();
+    const { first, remaining, nextDue } = reviewPlan(s, {}, now);
+    // Match the Foundations dashboard's calendar day for time accounting.
+    // FSRS eligibility and deck limits still use the configured study day.
+    const midnight = new Date(now).setHours(0, 0, 0, 0);
+    let todayCount = 0, todayMs = 0;
+    for (const review of s.reviews) if (review.at >= midnight && review.at <= now) {
+      todayCount++;
+      todayMs += review.elapsedMs ?? 0;
     }
-    // Count introductions in the same deterministic admission order without
-    // consuming allowances, changing schedules, or making additional cue choices.
-    let remaining = ready.length;
-    const simulated = { ...used }, introduced = new Set();
-    for (const d of selection.decks) for (const candidate of candidates) {
-      if (simulated[d.id] >= d.newLimit) break;
-      if (candidate.schedule.state !== 0 || introduced.has(candidate.id) || !d.propositionIds.includes(candidate.id)) continue;
-      introduced.add(candidate.id); remaining++;
-      for (const id of memberships(s, candidate.id)) simulated[id]++;
-    }
-    const active = reviewCues(p, scope);
-    const chosen = ([1, 3].includes(p.schedule.state) && active.find(c => c.id === p.learningCueId)) || scheduler.chooseCue(active);
-    const id = randomUUID();
-    tickets.set(id, { id, propositionId: p.id, cueId: chosen.id, version: p.version, settingsHash: reviewConfiguration(s.settings), day: scheduler.studyDay(now, s.settings.dayStart), scope: structuredClone(scope), admittingDeckId, revealed: false });
-    return { ticket: { id, propositionId: p.id, cueId: chosen.id, question: chosen.question, propositionName: p.name }, remaining };
+    const ticket = first ? {
+      ...issueTicket(s, {}, now, first, true),
+      isNew: first.p.schedule.state === 0, dueAt: first.p.schedule.due,
+    } : null;
+    return { ticket, remaining, ...(nextDue === undefined ? {} : { nextDue }), todayCount, todayMs };
   });
   register('reveal-review', ({ ticketId }) => {
     const now = Date.now();
@@ -551,11 +631,12 @@ function activate(ctx) {
     const previews = scheduler.preview(p.schedule, now, s.settings);
     return { answer: c.answer, intervals: Object.fromEntries([1, 2, 3, 4].map(r => [r, previews[r].state === 2 ? previews[r].scheduled_days * 86400000 : previews[r].due - now])) };
   });
-  register('rate-review', ({ ticketId, rating, requestId }) => {
+  register('rate-review', ({ ticketId, rating, requestId, elapsedMs }) => {
     requiredText(requestId, 'Request ID');
     const previous = store.get().reviews.find(r => r.requestId === requestId);
     if (previous) { if (previous.ticketId !== ticketId || previous.rating !== rating) fail('This request ID was already used for different work.'); return { ok: true }; }
     if (![1, 2, 3, 4].includes(rating)) fail('Invalid rating.');
+    if (elapsedMs !== undefined && (!Number.isSafeInteger(elapsedMs) || elapsedMs < 1 || elapsedMs > 86400000)) fail('Invalid review duration.');
     const now = Date.now(), { t } = validTicket(ticketId, true, now);
     change(s => {
       const p = prop(s, t.propositionId), c = p.cues.find(c => c.id === t.cueId);
@@ -563,11 +644,13 @@ function activate(ctx) {
       p.schedule = scheduler.rate(before, rating, now, s.settings);
       p.learningCueId = [1, 3].includes(p.schedule.state) ? c.id : null;
       p.firstReviewedAt ??= now; c.latestRating = rating; c.lastReviewedAt = now; p.version++;
-      s.reviews.push({ id: randomUUID(), requestId, ticketId, propositionId: p.id, cueId: c.id, rating, at: now, before, after: p.schedule, introduced, deckIds: introduced ? memberships(s, p.id) : [], settings: structuredClone(s.settings) });
+      s.reviews.push({ id: randomUUID(), requestId, ticketId, propositionId: p.id, cueId: c.id, rating, at: now, ...(elapsedMs === undefined ? {} : { elapsedMs }), before, after: p.schedule, introduced, deckIds: introduced ? memberships(s, p.id) : [], settings: structuredClone(s.settings) });
     });
-    tickets.delete(ticketId); return { ok: true };
+    tickets.delete(ticketId);
+    if (dailyTickets.get(t.propositionId) === ticketId) dailyTickets.delete(t.propositionId);
+    return { ok: true };
   });
-  const cleanup = () => { disposed = true; for (const stop of observers.values()) stop(); observers.clear(); preflights.clear(); tickets.clear(); };
+  const cleanup = () => { disposed = true; for (const stop of observers.values()) stop(); observers.clear(); preflights.clear(); tickets.clear(); dailyTickets.clear(); };
   ctx.cleanup(cleanup);
 }
 module.exports = { activate, pack, validateResult, estimate, instructions, resultSchema, validateSettings };

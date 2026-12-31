@@ -16,6 +16,7 @@ export type Snapshot = {
   history: Entry[];
   mistakes: Entry[];
   remaining: string[];
+  activity: Pick<Entry, "skillId" | "mode" | "kind">[];
   today: { count: number; independentCorrect: number; elapsedMs: number; warmup: number };
 };
 
@@ -23,6 +24,7 @@ export function snapshot(rows: Entry[], profile: Profile, now: number): Snapshot
   const progress: Record<string, Evidence> = {};
   const grouped = new Map(skills.map(s => [s.id, [] as Entry[]]));
   const tested = new Set<string>();
+  const activity: Snapshot["activity"] = [];
   const today = { count: 0, independentCorrect: 0, elapsedMs: 0, warmup: 0 };
   const midnight = new Date(now).setHours(0, 0, 0, 0);
   for (const row of rows) {
@@ -30,6 +32,7 @@ export function snapshot(rows: Entry[], profile: Profile, now: number): Snapshot
     if (row.mode === "diagnostic") tested.add(row.skillId);
     if (row.at < midnight || row.at > now) continue;
     today.count++;
+    activity.push({ skillId: row.skillId, mode: row.mode, kind: row.kind });
     if (!row.hinted && row.correct) today.independentCorrect++;
     if (row.mode === "warmup") today.warmup++;
     today.elapsedMs += row.elapsedMs;
@@ -42,7 +45,7 @@ export function snapshot(rows: Entry[], profile: Profile, now: number): Snapshot
     };
   }
   return {
-    progress, profile, today,
+    progress, profile, today, activity,
     remaining: diagnostic.filter(id => !tested.has(id)),
     history: rows.slice(-30).reverse(),
     mistakes: rows.filter(a => !a.correct || a.hinted).slice(-40).reverse(),
@@ -64,7 +67,7 @@ export function missing(state: Snapshot, skill: Skill): Skill[] {
   return skill.prereqs.filter(id => (state.progress[id]!.level ?? -1) < 3).map(id => skillById.get(id)!);
 }
 
-export function plan(state: Snapshot, now: number) {
+export function plan(state: Snapshot, now: number, defer?: ReadonlySet<string>) {
   const due = orderedReviews(state).filter(s => state.progress[s.id]!.dueAt! <= now);
   const days = daysLeft(state.profile, now);
   const urgent = days > 0 && days <= 7;
@@ -76,11 +79,13 @@ export function plan(state: Snapshot, now: number) {
     return need * 1000 + (s.foundation ? 0 : 100) + level * 10 + Math.min(9, p.count);
   };
   const ready = skills.filter(s => !missing(state, s).length).sort((a, b) => score(a) - score(b));
-  const math = ready.filter(s => s.track === "math");
-  const code = ready.filter(s => s.track !== "math");
-  const focus = math[0]!;
+  const available = ready.filter(s => !defer?.has(s.id));
+  const math = available.filter(s => s.track === "math");
+  const code = available.filter(s => s.track !== "math");
+  const focus = math[0] ?? ready.find(s => s.track === "math")!;
   const weak = focus.foundation && (state.progress[focus.id]!.level ?? 0) < 3;
-  const coding = code.find(s => s.track === "systems" && (state.progress[s.id]!.level ?? 0) < 3) ?? code[0]!;
+  const coding = code.find(s => s.track === "systems" && (state.progress[s.id]!.level ?? 0) < 3) ??
+    code[0] ?? ready.find(s => s.track !== "math")!;
   // Keep 180 minutes as a ratio, move time to retrieval when the queue grows.
   const retrieval = Math.min(50, Math.max(20, due.length * 5));
   const shift = weak && state.progress[focus.id]!.level !== null ? 10 : 0;

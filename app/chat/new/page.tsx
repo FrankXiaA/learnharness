@@ -24,15 +24,16 @@ export const dynamic = "force-dynamic";
 export default async function NewSessionPage({
 	searchParams,
 }: {
-	searchParams: Promise<{ mode?: string | string[]; kind?: string | string[] }>;
+	searchParams: Promise<{ mode?: string | string[]; kind?: string | string[]; draft?: string | string[] }>;
 }) {
-	const { mode, kind } = await searchParams;
+	const { mode, kind, draft } = await searchParams;
 	const pluginKind = isPluginSessionKindId(kind) ? kind : null;
 	const resolved = pluginKind ? await resolveDraftSessionKind(pluginKind) : null;
 	const record = readSettingsRecord();
 	return (
 		<ComposerModelDisplay seed={firstComposerModel(record?.models)}>
 			<NewSession
+				draftId={typeof draft === "string" ? draft : undefined}
 				initialConfigured={slotsConfigured(record?.models)}
 				mode={pluginKind ?? (mode === "practice" ? "practice" : "teach")}
 				initialKind={resolved?.status === "plugin"

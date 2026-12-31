@@ -3,9 +3,9 @@
   "id": "foundations",
   "name": "Foundations · 基础训练",
   "icon": "graduation-cap",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "minAppVersion": "0.9.3",
-  "description": "基础诊断、数学热身、C 与 Python 练习、掌握度与间隔复习。答题记录仅保存在本机。",
+  "description": "一键开始今日学习。整合到期卡片、技能复测、教学与 Practice 记录，自动安排诊断、数学与编程练习。",
   "main": "main.js",
   "backend": "backend.cjs",
   "styles": "styles.css"

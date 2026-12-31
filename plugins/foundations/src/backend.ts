@@ -1,5 +1,7 @@
 import type { PluginBackendContext, PluginWriteScope } from "learnharness-plugin-api";
 import { grade, question } from "./bank.ts";
+import { nativeSignals } from "./native.ts";
+import { studyFacts } from "./facts.ts";
 import { defaults, skillById, snapshot, type Entry, type Profile, type Submission } from "./plan.ts";
 
 const events = "attempts.jsonl";
@@ -78,6 +80,23 @@ const method = `用中文授课，保留英文术语。先确认课程和具体�
 export function activate(ctx: PluginBackendContext) {
   const scope = <T>(fn: (files: PluginWriteScope) => T) => ctx.storage.withWriteScope(fn, { signal: ctx.signal });
   ctx.handle("snapshot", () => scope(files => snapshot(ledger(files), readProfile(files), Date.now())));
+  // Optional sources are read independently. A library failure must never
+  // invalidate a saved answer or hide the rest of the day's plan.
+  ctx.handle("study-signals", () => nativeSignals(ctx.learning, Date.now()));
+  ctx.handle("daily-queue", async input => {
+    if (!ctx.reviewCards) return null;
+    if ((input as { prepare?: boolean } | undefined)?.prepare === true) {
+      const facts = await scope(files => studyFacts(ledger(files)));
+      if (facts.length) await ctx.reviewCards("ensure-study-facts", { facts });
+    }
+    return ctx.reviewCards("daily-queue", {});
+  });
+  for (const op of ["reveal-review", "rate-review"] as const) {
+    ctx.handle(op, input => {
+      if (ctx.reviewCards) return ctx.reviewCards(op, input);
+      throw new Error("卡片库不可用，请重新读取今日计划。");
+    });
+  }
   ctx.handle("answer", value => scope(files => submit(files, value, Date.now())));
   ctx.handle("configure", value => scope(files => {
     if (!validProfile(value)) throw new Error("请填写有效的日期和 15 至 720 分钟的每日时长。");

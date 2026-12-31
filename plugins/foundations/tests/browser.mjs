@@ -83,14 +83,14 @@ try {
   });
   assert.equal(plugin.status, "active", JSON.stringify(plugin));
   await goto("/plugins/foundations/today");
-  await wait("开始诊断");
+  await wait("开始今日学习");
   assert.doesNotMatch(await page.$eval(".fd-hero", node => node.textContent), /log 与 ln|对数/);
   await click("选择练习主题");
   await wait("数学基础");
   await click("今日计划");
   assert.equal(fs.existsSync(file), false);
   if (process.env.FOUNDATIONS_SCREENSHOT) await page.screenshot({ path: process.env.FOUNDATIONS_SCREENSHOT });
-  await click("开始诊断");
+  await click("开始今日学习");
   await page.waitForSelector(".fd-drill .fd-input");
   await click("看提示");
   await page.type(".fd-drill .fd-input", "999999");
@@ -103,7 +103,10 @@ try {
   await click("加练一道变式");
   assert.notEqual(await page.$eval(".fd-question", node => node.textContent), saved.prompt);
   await page.reload({ waitUntil: "domcontentloaded" });
-  await wait("继续诊断");
+  await wait("继续今日学习");
+  await click("继续今日学习");
+  await wait("方程与代数化简");
+  await click("暂停学习");
   await click("复习与错题");
   await wait("10 分钟");
   await click("实验室");
@@ -120,11 +123,61 @@ try {
   await page.$eval("input[type=number]", input => { input.value = "75"; });
   await click("保存计划");
   await wait("75 分钟");
+  // A manual card created in the native library appears in the same flow.
+  await page.evaluate(async () => {
+    const send = async (path, method, payload) => {
+      const response = await fetch("/api/plugins/flashcards" + path, {
+        method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      });
+      if (!response.ok) throw Error(await response.text());
+      return (await response.json()).result;
+    };
+    await send("", "PUT", { enabled: true });
+    const call = (operation, input) => send("/call", "POST", { operation, input });
+    const { decks } = await call("create-deck", { name: "测试" });
+    await call("create-card", { deckId: decks.at(-1).id, name: "测试卡片", question: "2 + 3 = ?", answer: "5", requestId: "test-manual-1" });
+  });
+  await goto("/");
+  const sidebar = '[data-testid="sidebar-actions"] button';
+  await page.waitForFunction(s => [...document.querySelectorAll(s)].some(b => b.textContent.includes("开始今日学习")), {}, sidebar);
+  await page.evaluate(s => [...document.querySelectorAll(s)].find(b => b.textContent.includes("开始今日学习")).click(), sidebar);
+  await wait("2 + 3 = ?");
+  assert.equal(await page.$(".lh-foundations .fd-example"), null);
+  await click("显示答案");
+  await wait("记得");
+  assert.equal(await page.$eval(".lh-foundations .fd-example", e => e.textContent), "5");
+  await click("记得");
+  await wait("方程与代数化简");
+  await click("暂时不会");
+  await wait("需要巩固");
+  await click("加练一道变式");
+  await click("暂时不会");
+  await wait("需要巩固");
+  await click("请 AI 讲解");
+  await page.waitForFunction(() => {
+    const el = document.querySelector("[data-attachment-composer] [data-file-path-input]");
+    return (el?.value ?? el?.textContent)?.includes("【基础训练 · algebra】");
+  });
+  assert.ok(!page.url().includes("algebra"));
+  await goto("/plugins/foundations/today");
+  await wait("继续今日学习");
+  assert.match(await page.$eval(".fd-summary", node => node.textContent), /1卡片评分/);
+  assert.equal(fs.readFileSync(file, "utf8").trim().split("\n").length, 4);
+  await click("继续今日学习");
+  await wait("方程两边同时除以");
+  await click("显示答案");
+  await wait("除数不为零");
+  await click("忘记");
+  await wait("指数与根式");
+  await click("暂停学习");
+  assert.match(await page.$eval(".fd-summary", node => node.textContent), /2卡片评分/);
+  assert.equal(fs.readFileSync(file, "utf8").trim().split("\n").length, 4);
+  if (process.env.FOUNDATIONS_SESSION_SCREENSHOT) await page.screenshot({ path: process.env.FOUNDATIONS_SESSION_SCREENSHOT });
   await page.setViewport({ width: 412, height: 820, isMobile: true });
   await wait("今日安排");
   assert.ok(await page.$eval(".lh-foundations", element => element.scrollWidth <= element.clientWidth + 1));
   assert.deepEqual(errors, []);
-  console.log("Foundations browser check passed: activation, hinted answer, variant, resume, review, lab, choices, plan, narrow view.");
+  console.log("Foundations browser check passed: daily start, resume, review, library, draft, lab, plan, narrow view.");
 } catch (error) {
   console.error(logs);
   if (page && !page.isClosed()) console.error((await page.evaluate(() => document.body.innerText)).slice(-1400));
