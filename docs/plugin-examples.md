@@ -17,6 +17,7 @@ building or exercising it: plugins are trusted local code, not sandboxed extensi
 | [Drawing Pad](../plugins/drawing-pad/README.md) | Core source reference | Session-context actions, shortcuts, surfaces, learner-submission image attachment and acknowledgment-aware draft consumption |
 | [Rich code blocks](../plugins/rich-code-blocks/README.md) | Core source reference | Conditional fence renderers, additive instructions, settings synchronization, local assets and bounded rendering |
 | [Session Notes](../plugins/session-notes/README.md) | Core source reference | Session side panel, selection actions, editable Markdown and host syntax colours |
+| [Foundations](../plugins/foundations/README.md) | Core source reference | Deterministic drills, spaced review and local evidence shared across courses |
 
 Hello is the smallest place to begin. The official source projects are the primary
 substantial examples; read a route below for the extension point you need rather than
@@ -27,7 +28,7 @@ of replacing these primary examples.
 ## Core references are not Community packages
 
 The IDs **`flashcards`**, **`coding-questions`**, **`drawing-pad`**,
-**`rich-code-blocks`** and **`session-notes`** are reserved for app-shipped Core plugins, even when a Core
+**`rich-code-blocks`**, **`session-notes`** and **`foundations`** are reserved for app-shipped Core plugins, even when a Core
 package is disabled, broken or missing. Their sources are included for study and
 adaptation, not installation as Community duplicates. Enable the app-supplied features
 in **Settings → Core plugins**. App updates supply Core code; writable records live
@@ -64,6 +65,7 @@ The downloaded authoring kit preserves the repository layout:
     drawing-pad/
     rich-code-blocks/
     session-notes/
+    foundations/
     ui-showcase/
 ```
 
@@ -77,7 +79,7 @@ install the whole kit as a plugin.
 
 ### TypeScript projects
 
-For Coding questions, Drawing Pad, Rich code blocks, Session Notes and UI Showcase, copy
+For Coding questions, Drawing Pad, Rich code blocks, Session Notes, Foundations and UI Showcase, copy
 the extracted kit's `types/` **contents** into that project's `.sdk/` **before npm dependency setup**.
 From the project's `plugins/<id>/` directory in the extracted kit:
 

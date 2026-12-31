@@ -5,7 +5,7 @@ import * as path from "node:path";
 /** Code examples can contain [index](argument) syntax that is not a Markdown link. */
 export function markdownProse(text: string): string {
 	let fence: { marker: string; length: number } | undefined;
-	return text.split("\n").map(line => {
+	return text.split(/\r?\n/).map(line => {
 		const match = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
 		if (!fence && match) { fence = { marker: match[1]![0]!, length: match[1]!.length }; return ""; }
 		if (fence) {
@@ -27,8 +27,8 @@ export function markdownAnchors(text: string): Set<string> {
 
 export function seedAuthoringReferenceFixture(root: string) {
 	const source = path.resolve(import.meta.dirname, "../..");
-	for (const id of ["flashcards", "coding-questions", "drawing-pad", "rich-code-blocks", "session-notes", "ui-showcase"]) {
-		for (const name of [".gitignore", "README.md", "LICENSE", "THIRD-PARTY.md", "FSRS-LICENSE.txt", "manifest.json", "package.json", "package-lock.json", "tsconfig.json", "src", "scripts", "tests", "licenses"]) {
+	for (const id of ["flashcards", "coding-questions", "drawing-pad", "rich-code-blocks", "session-notes", "foundations", "ui-showcase"]) {
+		for (const name of [".gitignore", "README.md", "LICENSE", "THIRD-PARTY.md", "FSRS-LICENSE.txt", "manifest.json", "package.json", "package-lock.json", "tsconfig.json", "schedule.md", "src", "scripts", "tests", "licenses"]) {
 			const from = path.join(source, "plugins", id, name);
 			if (!fs.existsSync(from)) continue;
 			const to = path.join(root, "plugins", id, name);

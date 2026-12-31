@@ -1,0 +1,75 @@
+.lh-foundations .fd-lab {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 12px;
+	line-height: 1.65;
+	container-type: inline-size;
+}
+.lh-foundations .fd-lab :is(h3, p, pre) { margin: 0; }
+.lh-foundations .fd-lab h3 { font-size: 17px; font-weight: 650; }
+.lh-foundations .fd-lab > h3 { margin-top: 12px; }
+.lh-foundations .fd-lab > p { color: var(--muted-foreground); }
+.lh-foundations .fd-lab > :is(.fd-trace, details) {
+	border: 1px solid var(--border);
+	border-radius: 14px;
+	background: var(--card);
+	padding: clamp(14px, 3cqi, 24px);
+}
+.lh-foundations .fd-trace { display: grid; gap: 18px; }
+.lh-foundations .fd-trace h3 { display: flex; align-items: center; justify-content: space-between; }
+.lh-foundations .fd-lab-count { font-size: 13px; color: var(--fd-brand); font-weight: 500; }
+.lh-foundations .fd-lab-diagram { display: grid; grid-template-columns: 2fr 3fr; gap: 18px; }
+.lh-foundations .fd-lab-diagram ol {
+	list-style: decimal inside;
+	font-size: 14px;
+	border-radius: 10px;
+	padding: 8px;
+	margin: 0;
+	background: var(--background);
+}
+.lh-foundations .fd-lab-diagram li { padding: 3px 10px; border-radius: 5px; }
+.lh-foundations .fd-lab-diagram li::marker { color: var(--muted-foreground); }
+.lh-foundations .fd-lab-diagram li[aria-current] { color: var(--fd-brand); background: var(--fd-tint); }
+.lh-foundations .fd-lab-cells {
+	display: grid;
+	grid-template-columns: 1fr 6% 1fr 6% 1fr;
+	align-items: center;
+	text-align: center;
+	color: var(--fd-brand);
+}
+.lh-foundations .fd-lab-cell {
+	display: grid;
+	border: 1px solid var(--border);
+	border-radius: 9px;
+	color: var(--foreground);
+	overflow: hidden;
+}
+.lh-foundations .fd-lab-cell code { font-size: 13px; padding: 6px 0; color: var(--muted-foreground); }
+.lh-foundations .fd-lab-cell strong { font: 600 17px/2.8 monospace; border-top: 1px solid var(--border); }
+.lh-foundations .fd-lab-cell.written { border-color: var(--fd-brand); background: var(--fd-tint); color: var(--fd-brand); }
+.lh-foundations .fd-trace form { display: flex; flex-wrap: wrap; gap: 10px; }
+.lh-foundations .fd-trace form button:last-child { margin-left: auto; }
+.lh-foundations .fd-trace label:not([hidden]) { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; width: 100%; }
+.lh-foundations .fd-trace input {
+	width: 115px;
+	padding: 7px 10px;
+	border-radius: 7px;
+	border: 1px solid var(--border);
+	background: var(--background);
+}
+.lh-foundations .fd-lab summary { cursor: pointer; font-weight: 600; list-style: disclosure-closed inside; }
+.lh-foundations .fd-lab details[open] > summary { list-style-type: disclosure-open; }
+.lh-foundations .fd-lab details > :not(summary) { margin-top: 14px; }
+.lh-foundations .fd-lab details details summary { color: var(--fd-brand); font-weight: 500; }
+.lh-foundations .fd-lab pre {
+	background: var(--background);
+	border-radius: 8px;
+	font-size: 13px;
+	padding: 12px;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.lh-foundations .fd-lab details details pre { max-height: 320px; overflow: auto; white-space: pre; }
+@container (max-width: 600px) {
+	.lh-foundations .fd-lab-diagram { grid-template-columns: 1fr; }
+}
