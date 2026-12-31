@@ -291,8 +291,39 @@ try {
   await wait("针对性巩固");
   await wait("小数位值与数量级");
   await page.waitForSelector(".fd-drill .fd-answers input.fd-input");
+
+  // Read the same saved evidence from the native graph and the study view.
+  // The disposable host has no extracted propositions, but the skill map works.
+  const beforeGraph = fs.readFileSync(file, "utf8");
+  await goto("/");
+  const graphAction = '[data-testid="plugin-graph-actions"] button[aria-label="学习图谱"]';
+  const graphPanel = '[data-right-panel-entry] .fd-study-graph';
+  await page.waitForSelector(graphAction, { visible: true });
+  await page.click(graphAction);
+  await page.waitForSelector(graphPanel + " .fd-map-center", { visible: true });
+  assert.match(await page.$eval(graphPanel, node => node.textContent), /原生图谱暂无命题/);
+  await page.select(graphPanel + " select", "algebra");
+  assert.equal(await page.$eval(graphPanel + " .fd-map-center h2", el => el.textContent), "方程与代数化简");
+  await page.click(graphPanel + " .fd-map-branch:first-child .fd-map-link");
+  assert.equal(await page.$eval(graphPanel + " select", el => el.value), "arithmetic");
+  assert.deepEqual(await page.$$eval(graphPanel + " .fd-graph-stats strong", items =>
+    items.map(el => Number(el.textContent))), [3, 0, 2, 2]);
+  assert.ok(!(await page.$eval(graphPanel, node => node.textContent)).includes(work));
+
+  await page.setViewport({ width: 390, height: 800 });
+  await goto("/plugins/foundations/today");
+  await click("学习图谱");
+  const graphDialog = "[data-plugin-ui-dialog] .fd-study-graph";
+  await page.waitForSelector(graphDialog + " .fd-map-center", { visible: true });
+  assert.ok(await page.$eval(graphDialog, node => node.scrollWidth <= node.clientWidth + 1));
+  await page.click('[data-plugin-ui-dialog] button[aria-label="Close dialog"]');
+  await page.waitForSelector(graphDialog, { hidden: true });
+  await page.setViewport({ width: 1340, height: 940 });
+  await click("学习图谱");
+  await page.waitForSelector(graphPanel + " .fd-map-center", { visible: true });
+  assert.equal(fs.readFileSync(file, "utf8"), beforeGraph);
   assert.deepEqual(errors, []);
-  console.log("Foundations browser check passed: daily study, formatted math, code, history, cards, draft, lab, narrow view.");
+  console.log("Foundations browser check passed: daily study, formatted math, code, history, cards, draft, lab, graph, narrow view.");
 } catch (error) {
   console.error(logs);
   if (page && !page.isClosed()) console.error((await page.evaluate(() => document.body.innerText)).slice(-1400));

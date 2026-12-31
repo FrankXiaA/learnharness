@@ -1,4 +1,5 @@
 import { skills } from "./bank.ts";
+import type { Pattern, Trend } from "./memory.ts";
 import type { Entry } from "./plan.ts";
 
 // One short recall prompt per concept. Never turn an exercise, an answer
@@ -60,14 +61,45 @@ export function factMath(skillId: string, field: "question" | "answer", raw: str
   return side && typeof side !== "string" && side.previous === raw ? side.text : raw;
 }
 
-export function studyFacts(rows: Entry[]) {
+// A transferable error has a single stable receipt across all courses. General
+// diagnoses (calculation, setup, concept) reuse the skill's original card.
+const checks: Partial<Record<Pattern, [name: string, question: string, answer: string]>> = {
+  place: ["小数位值", tex`乘以 $10^{-n}$ 时，小数点往哪边移动几位？（$n$ 为正整数）`,
+    tex`向左移 $n$ 位，位数不足时补零。可以乘回 $10^n$ 验算。`],
+  sign: ["正负号", tex`怎样去掉 $a-(b-c)$ 中的括号？`,
+    tex`括号前是减号，括号内每一项都要变号，得到 $a-b+c$。`],
+  inverse: ["倒数", "怎样检查两个数是否互为倒数？",
+    tex`两数的乘积应为 $1$。例如 $\frac{2}{3}\times\frac{3}{2}=1$。零没有倒数。`],
+  boundary: ["端点与边界", tex`从整数 $a$ 起，每次加一，在 $b$ 之前停止。最后取哪个数？（$a<b$，$b$ 为整数）`,
+    tex`最后取 $b-1$，共取 $b-a$ 个数。如果包含 $b$，就再多一个。`],
+  condition: ["适用条件", "怎样用一个临界值检查某条规则的适用条件？",
+    tex`先写出前提，再检查临界值是否满足。例如规则要求 $x>0$，代入 $x=0$ 就不能使用这条规则。`],
+};
+
+export function studyFacts(rows: Entry[], trends: Trend[] = [], recurring: string[] = []) {
   const streak = new Map<string, number>();
   for (const row of rows) {
     if (row.checkpoint) continue;
     const prior = streak.get(row.skillId) ?? 0;
     streak.set(row.skillId, row.correct && !row.hinted ? 0 : prior + 1);
   }
-  return skills.filter(s => (streak.get(s.id) ?? 0) >= 2).map(s => {
+  const focused = new Set<string>();
+  for (const skillId of recurring) streak.set(skillId, 2);
+  const patterns = new Set<Pattern>();
+  for (const { skillId, pattern, count } of trends) {
+    if (count < 2 || !Object.hasOwn(prompts, skillId)) continue;
+    if (Object.hasOwn(checks, pattern)) {
+      focused.add(skillId);
+      patterns.add(pattern);
+    } else if (pattern === "calculation" || pattern === "concept" || pattern === "setup") {
+      streak.set(skillId, count);
+    }
+  }
+  const specific = [...patterns].map(pattern => {
+    const [name, question, answer] = checks[pattern]!;
+    return { skillId: "pattern-" + pattern, name, question, answer };
+  });
+  const general = skills.filter(s => !focused.has(s.id) && (streak.get(s.id) ?? 0) >= 2).map(s => {
     const [question, answer] = prompts[s.id]!;
     return {
       skillId: s.id, name: s.title,
@@ -75,4 +107,5 @@ export function studyFacts(rows: Entry[]) {
       answer: typeof answer === "string" ? answer : answer.text,
     };
   });
+  return [...specific, ...general].slice(0, 32);
 }

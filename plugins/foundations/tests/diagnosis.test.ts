@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { PluginBackendContext, PluginInferenceRequest, PluginWriteScope } from "learnharness-plugin-api";
 import { activate } from "../src/backend.ts";
 import { question } from "../src/bank.ts";
+import { reviewSteps, variant } from "../src/plan.ts";
 import type { Diagnosis } from "../src/diagnosis.ts";
 import { defaults, type Entry, type Snapshot, type Submission } from "../src/plan.ts";
 
@@ -69,7 +70,7 @@ function connect(respond: () => Message | Promise<Message> = () => reply(partial
   const call = async <T>(name: string, input?: unknown) => await handlers.get(name)!(input) as T;
   return {
     data, requests, atDispatch, controller,
-    configure: (luna: boolean) => call<Snapshot>("configure", { ...defaults, luna }),
+    configure: (luna: boolean, everyAnswer = false) => call<Snapshot>("configure", { ...defaults, luna, everyAnswer }),
     answer: (input: Submission) => call<{ row: Entry; state: Snapshot; analyzing: boolean }>("answer", input),
     check: (draft: unknown) => call<Diagnosis | null>("check-work", draft),
     analysis: (id: string) => call<Diagnosis | null>("analysis", { id }),
@@ -93,7 +94,7 @@ test("the fixed preview diagnoses a decimal shift under background permissions w
   assert.equal((await app.read()).today.count, 0);
 });
 
-test("automatic diagnosis requires opt-in and a nonblank answer with a mistake or written work", async () => {
+test("legacy opt-in still covers only nonblank mistakes or written work until explicitly expanded", async () => {
   const app = connect();
   await app.configure(false);
   assert.equal((await app.answer(submission(1, { input: "1/9", work }))).analyzing, false);
@@ -120,10 +121,64 @@ test("automatic diagnosis requires opt-in and a nonblank answer with a mistake o
   assert.ok(!JSON.stringify(second).includes("5/9"), "a different answer must not enter the prompt");
   for (const req of app.requests) {
     assert.equal(req.purpose, "background");
-    assert.deepEqual(req.model, { provider: "chatgpt", id: "gpt-6-luna", thinkingLevel: "off" });
+    assert.deepEqual(req.model, { provider: "chatgpt", id: payload(req).work ? "gpt-6.1-terra" : "gpt-6-luna", thinkingLevel: "off" });
     assert.equal(req.options?.maxRetries, 0);
     assert.ok(req.signal && req.options?.timeoutMs);
   }
+});
+
+test("each answer is analyzed once, but a bare result never counts as a demonstrated strategy", async () => {
+  const app = connect(() => reply({ ...solved, strategy: "verify", trace: "0.75", pattern: "setup" }));
+  await app.configure(true, true);
+  for (const n of [1, 2]) {
+    const request = submission(n, { input: "0.75" });
+    const saved = await app.answer(request);
+    assert.ok(saved.row.correct && saved.analyzing);
+    const diagnosis = await app.analysis(request.id);
+    assert.equal(diagnosis?.source, "luna");
+    assert.equal(diagnosis?.strategy, undefined);
+    assert.equal(diagnosis?.pattern, undefined);
+    assert.equal(diagnosis?.followup, undefined);
+    await app.answer(request);
+  }
+  assert.equal((await app.answer(submission(3, { input: "" }))).analyzing, false);
+  assert.equal(app.requests.length, 2);
+  assert.deepEqual((await app.read()).memory?.habits, []);
+});
+
+test("only a quoted strategy from actual steps enters the habit summary across reloads", async () => {
+  let trace = "我先通分";
+  const app = connect(() => reply({ ...solved, strategy: "decompose", trace }));
+  await app.configure(true, true);
+  for (const n of [1, 2, 3, 4]) {
+    if (n === 3) trace = "我画了图";
+    if (n === 4) trace = "10^(-4)";
+    const { row } = await app.answer(submission(n, { work: n === 4 ? trace : work }));
+    const result = await app.analysis(row.id);
+    assert.equal(result?.source, "terra");
+    assert.equal(result?.strategy, n <= 2 ? "decompose" : undefined);
+  }
+  const restored = await connect(undefined, app.data).read();
+  assert.equal(restored.memory?.habits[0]?.count, 2);
+  assert.equal(restored.memory?.skills[0]?.habits[0]?.strategy, "decompose");
+  assert.equal(restored.memory?.trends.length, 0);
+});
+
+test("a recurring question form selects a new variant at the existing deadline", async () => {
+  const app = connect();
+  for (const n of [1, 5]) await app.answer(submission(n, { input: "999", seed: n }));
+  const state = await app.read();
+  const form = state.memory?.skills[0]?.forms?.[0];
+  assert.equal(form?.label, "分数通分");
+  assert.equal(form?.count, 2);
+  const due = state.progress.arithmetic!.dueAt!;
+  assert.deepEqual(reviewSteps(state, due - 1), []);
+  const step = reviewSteps(state, due)[0]!;
+  const item = variant(step, state, 2);
+  assert.equal(item.q.error, form?.label);
+  assert.ok(!state.progress.arithmetic!.prompts.includes(item.q.prompt));
+  for (const n of [9, 13]) await app.answer(submission(n, { seed: n, input: question("arithmetic", n, "standard").answer }));
+  assert.deepEqual((await app.read()).memory?.skills[0]?.forms, []);
 });
 
 test("explicit draft checks withhold the key and equivalent answers, never saving attempts or suggestions", async () => {
@@ -171,7 +226,7 @@ test("analysis shares one pending request, releases the write lock and replays f
   finish(reply({ ...partial, correct: true, score: 100, followup: { skillId: "python" } }));
   const [one, two] = await Promise.all(readers);
   assert.deepEqual(one, two);
-  assert.equal(one?.source, "luna");
+  assert.equal(one?.source, "terra");
   assert.deepEqual(one?.followup, { skillId: "arithmetic", kind: "explain" });
   assert.equal(app.requests.length, 1);
   assert.equal(app.data.get("feedback.jsonl")?.trim().split("\n").length, 1);

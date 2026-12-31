@@ -1,11 +1,12 @@
 import { question, skills, type Kind, type Skill } from "./bank.ts";
 import { checkpointQuestion, checkpointSkills, type Checkpoint } from "./checkpoint.ts";
 import type { Diagnosis } from "./diagnosis.ts";
+import { memoryFor, practiceFor, type Memory, type Observation } from "./memory.ts";
 import { summarize, type Attempt, type Progress } from "./schedule.ts";
 
 export type Submission = Pick<Attempt, "skillId" | "mode" | "kind" | "input" | "hinted" | "seed" | "elapsedMs" | "checkpoint"> & { id: string; work?: string };
 export type Entry = Attempt & { id: string; version: 1; answer: string; explanation: string; work?: string; diagnosis?: Diagnosis };
-export type Profile = { minutes: number; term: string; luna?: boolean };
+export type Profile = { minutes: number; term: string; luna?: boolean; everyAnswer?: boolean; sessions?: boolean };
 export const defaults: Profile = { minutes: 180, term: "2027-01-19" };
 const mathSkills = skills.filter(s => s.track === "math");
 const foundations = mathSkills.filter(s => s.foundation).map(s => s.id);
@@ -15,6 +16,7 @@ export type Evidence = Progress & {
   count: number; last: Entry | null; lastIndex: number; assessedAt: number | null; prompts: string[];
 };
 export type Snapshot = {
+  memory?: Memory;
   profile: Profile;
   progress: Record<string, Evidence>;
   history: Entry[];
@@ -24,7 +26,7 @@ export type Snapshot = {
   today: { count: number; independentCorrect: number; elapsedMs: number; warmup: number };
 };
 
-export function snapshot(rows: Entry[], profile: Profile, now: number): Snapshot {
+export function snapshot(rows: Entry[], profile: Profile, now: number, extra: Observation[] = []): Snapshot {
   const progress: Record<string, Evidence> = {};
   const grouped = new Map(skills.map(s => [s.id, [] as Entry[]]));
   const lastIndex = new Map<string, number>();
@@ -52,12 +54,14 @@ export function snapshot(rows: Entry[], profile: Profile, now: number): Snapshot
       last: attempts.at(-1) ?? null, prompts: attempts.slice(-35).map(a => a.prompt),
     };
   }
-  return {
+  const state: Snapshot = {
     progress, profile, today, activity,
     remaining: diagnostic.filter(id => !tested.has(id)),
     history: rows.slice(-30).reverse(),
     mistakes: rows.filter(a => !a.correct || a.hinted).slice(-40).reverse(),
   };
+  state.memory = memoryFor(rows, state, extra, now);
+  return state;
 }
 
 export function orderedReviews(state: Snapshot): Skill[] {
@@ -106,7 +110,7 @@ export function plan(state: Snapshot, now: number, defer?: ReadonlySet<string>) 
   };
 }
 
-export type Step = { skillId: string; kind: Kind; checkpoint?: Checkpoint };
+export type Step = { skillId: string; kind: Kind; checkpoint?: Checkpoint; focusError?: string };
 export function questionFor(step: Step, seed: number) {
   if (!step.checkpoint) return question(step.skillId, seed, step.kind);
   if (checkpointSkills[step.checkpoint] !== step.skillId) throw new Error("Checkpoint does not match its skill");
@@ -116,6 +120,10 @@ export function questionFor(step: Step, seed: number) {
 export function reviewSteps(state: Snapshot, now: number): Step[] {
   return plan(state, now).due.map(s => {
     const p = state.progress[s.id]!;
+    const trend = state.memory?.trends.find(t => t.skillId === s.id);
+    const form = state.memory?.skills.find(item => item.skillId === s.id)?.forms?.[0];
+    if (form && p.stage < 3) return { skillId: s.id, kind: form.kind, focusError: form.label };
+    if (trend && p.stage < 3) return practiceFor(trend);
     return { skillId: s.id, kind: p.stage >= 4 ? "transfer" : p.stage === 3 && !p.understood ? "explain" : "standard" };
   });
 }
@@ -156,6 +164,17 @@ export function practice(skillId: string, start: Kind = "standard"): Step[] {
 // Prefer a fresh variant. Some conceptual checks have a deliberately small pool.
 export function variant(step: Step, state: Snapshot, initial: number) {
   const seen = state.progress[step.skillId]!.prompts;
+  if (step.focusError && !step.checkpoint) {
+    let matched;
+    for (let i = 0; i < 60; i++) {
+      const seed = (initial - 1 + i) % 2_147_483_647 + 1;
+      const q = questionFor(step, seed);
+      if (q.error !== step.focusError) continue;
+      if (!seen.includes(q.prompt)) return { seed, q };
+      if (!matched || q.prompt !== seen.at(-1)) matched = { seed, q };
+    }
+    if (matched) return matched;
+  }
   for (let i = 0; ; i++) {
     const seed = (initial - 1 + i) % 2_147_483_647 + 1;
     const q = questionFor(step, seed);

@@ -1,6 +1,8 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { numericComparison, similar, skills, type Kind, type Skill } from "./bank.ts";
-import { comparison, type Diagnosis } from "./diagnosis.ts";
+import { advisorFor, advisorName, advisors, comparison, type Diagnosis } from "./diagnosis.ts";
+import { patternLabels, strategyLabels } from "./memory.ts";
+import { registerStudyGraph } from "./graph-ui.ts";
 import { renderLab } from "./lab.ts";
 import { dailyPlan, type CardQueue, type CardTicket, type DailyStep } from "./daily.ts";
 import type { NativeSignal } from "./native.ts";
@@ -40,7 +42,8 @@ export function activate(ctx: PluginFrontendContext) {
   // Consume the sidebar intent only after a live mount has finished loading.
   // Plain links and reloads can still show the dashboard without starting work.
   const launch: { requested: boolean; begin?: Action } = { requested: false };
-  ctx.registerView({ id: "today", name: "今日学习", mount: (container, signal) => mount(ctx, container, signal, launch) });
+  const openGraph = registerStudyGraph(ctx);
+  ctx.registerView({ id: "today", name: "今日学习", mount: (container, signal) => mount(ctx, container, signal, launch, openGraph) });
   ctx.registerAction({ id: "open", name: "开始今日学习", run: () => {
     if (launch.begin) launch.begin();
     else { launch.requested = true; ctx.app.openView("today"); }
@@ -48,7 +51,8 @@ export function activate(ctx: PluginFrontendContext) {
   ctx.placeAction({ id: "sidebar", actionId: "open", location: "sidebar" });
 }
 
-function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: AbortSignal, launch: { requested: boolean; begin?: Action }) {
+function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: AbortSignal,
+  launch: { requested: boolean; begin?: Action }, openGraph: Action) {
   const doc = container.ownerDocument;
   const win = doc.defaultView!;
   function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "") {
@@ -121,10 +125,10 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     if (modelShown) return;
     modelShown = true;
     const slot = el("div");
-    const footer = group(line("思路检查 · ChatGPT 订阅"), slot);
+    const footer = group(line("ChatGPT 订阅 · 数值与选择题"), slot, line("书面思路 · " + advisorName(advisorFor("步骤"))));
     footer.classList.add("fd-provider");
     root.append(footer);
-    ctx.ui.mountModelPicker(slot, { value: { provider: "chatgpt", id: "gpt-6-luna" }, disabled: true, onChange() {} }, { signal });
+    ctx.ui.mountModelPicker(slot, { value: { provider: "chatgpt", id: advisors.luna }, disabled: true, onChange() {} }, { signal });
   }
   function diagnosisBox(info: Diagnosis, skill: Skill, showNext = false) {
     const box = el("div", "fd-analysis");
@@ -132,8 +136,10 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
       const math = adviceMath(skill, text);
       return text === math ? el("p", "", text) : formatted("", math);
     };
-    box.append(el("strong", "", info.source === "local" ? "数值核对" : "Luna · " + degrees[info.degree]),
-      sentence(info.reason), sentence(info.tip));
+    const heading = info.source === "local" ? "数值核对" : advisorName(info.source) + " · " +
+      (info.degree === "unclear" ? "作答反馈" : degrees[info.degree]);
+    box.append(el("strong", "", heading), sentence(info.reason), sentence(info.tip));
+    if (info.strategy) box.append(line("本次思路 · " + strategyLabels[info.strategy]));
     if (showNext && info.followup) {
       box.append(line("针对性巩固 · " + topic(info.followup) + (info.followup.kind === "explain" ? " · 概念辨析" : "")));
     }
@@ -144,7 +150,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     if (a.work) box.append(line("你的思路 · " + a.work));
     if (a.diagnosis) {
       const skill = skillById.get(a.skillId)!;
-      if (a.diagnosis.source === "luna" && !a.correct && skill.track === "math") {
+      if (a.diagnosis.source !== "local" && !a.correct && skill.track === "math") {
         const fact = comparison(questionFor(a, a.seed), a.input);
         if (fact) box.append(line(fact.reason));
       }
@@ -231,15 +237,16 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     if (day !== new Date().toDateString()) return load(true);
     busy = true;
     try {
-      const last = state.history[0];
-      await readCards(!!last && (!last.correct || last.hinted));
+      const [latest] = await Promise.all([ctx.call<Snapshot>("snapshot").catch(() => null), readCards(true)]);
+      if (latest) state = latest;
       if (!signal.aborted) dispatch();
     } finally { busy = false; }
   }
   function tutorButtons(s: Skill, mistake?: Entry) {
     const buttons = group();
     if (ctx.app.openDraft) {
-      const open = (mode: "tutor" | "practice") => openStudySession(ctx, mode, s, state.progress[s.id], mistake);
+      const open = (mode: "tutor" | "practice") => openStudySession(ctx, mode, s, state.progress[s.id], mistake,
+        state.memory?.skills.find(item => item.skillId === s.id));
       buttons.append(button("请 AI 讲解", () => open("tutor"), "plain"), button("去 Practice 练习", () => open("practice"), "plain"));
     }
     return buttons;
@@ -260,11 +267,22 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     const luna = el("input", "fd-luna-toggle");
     luna.type = "checkbox"; luna.checked = !!state.profile.luna;
     const toggle = el("label", "fd-row");
-    toggle.append(luna, el("strong", "", "用 Luna 自动分析作答"));
-    luna.onchange = () => { if (luna.checked) showModel(); };
+    toggle.append(luna, el("strong", "", "自动分析作答"));
+    const every = el("input", "fd-all-answers"), sessions = el("input", "fd-native-answers");
+    every.type = sessions.type = "checkbox";
+    every.checked = !!state.profile.everyAnswer;
+    sessions.checked = !!state.profile.sessions;
+    const coverage = el("label", "fd-row"), native = el("label", "fd-row");
+    coverage.append(every, el("span", "", "每次提交都分析，包括直接答对的题"));
+    native.append(sessions, el("span", "", "分析教学、基础辅导和 Practice 中可识别的新作答"));
+    every.disabled = sessions.disabled = !luna.checked;
+    luna.onchange = () => {
+      every.disabled = sessions.disabled = !luna.checked;
+      if (luna.checked) showModel();
+    };
     const preview = el("div");
     preview.setAttribute("role", "status");
-    const test = button("用示例测试 Luna", async () => {
+    const test = button("用示例测试分析", async () => {
       showModel();
       test.disabled = true;
       const here = content.signal;
@@ -281,14 +299,18 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
       }
     });
     form.append(title("调整学习计划"), a, b, line("复习占用当天的学习时间。开课后仍会继续安排到期复测。"), toggle,
-      line("只在答错或提交了思路时，把本题、参考解法与本次作答发给 ChatGPT 订阅中的 GPT-6 Luna。可能占用订阅额度。关闭后仍可手动检查思路。"),
+      coverage, native,
+      line("开启后，ChatGPT 订阅会处理当前题目、作答、附带思路和可用的参考解法。Luna 处理简答，" +
+        advisorName(advisorFor("步骤")) + " 核对书面思路。每次分析可能占用订阅额度。"),
+      line("取消每次分析后，仅自动检查错题和附有思路的题。会话分析单独控制，不补发旧聊天。关闭自动分析仍可手动求助。"),
       group(test, line("发送一道预设错题，使用一次订阅请求，不计入学习记录。")), preview, group(save, cancel));
     form.onsubmit = async event => {
       event.preventDefault();
       if (busy) return;
       busy = save.disabled = cancel.disabled = true;
       try {
-        state = await ctx.call<Snapshot>("configure", { minutes: minutes.valueAsNumber, term: term.value, luna: luna.checked });
+        state = await ctx.call<Snapshot>("configure", { minutes: minutes.valueAsNumber, term: term.value,
+          luna: luna.checked, everyAnswer: every.checked, sessions: sessions.checked });
         if (!signal.aborted) home();
       } catch (error) {
         if (!signal.aborted) problem(error, () => form.requestSubmit());
@@ -313,7 +335,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     const date = new Date().toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "long" });
     const actions = group();
     if (next) actions.append(button(completed ? "继续今日学习  →" : "开始今日学习  →", begin, "primary"));
-    actions.append(button("选择练习主题", () => open("学习路线"), "plain"));
+    actions.append(button("选择练习主题", () => open("学习路线"), "plain"), button("学习图谱", openGraph, "plain"));
     copy.append(el("div", "fd-kicker", date + (days > 0 ? "   /   距开课 " + days + " 天" : "   /   学期训练")),
       el("h1", "", heading), el("p", "", detail), actions);
     const summary = el("aside", "fd-summary");
@@ -337,7 +359,17 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     block("数学热身", "混合练习，优先巩固最近出错的知识点", today.warmLeft);
     block("概念与推导", focus.title, today.mathLeft);
     block("编程练习", coding.title, today.codeLeft);
-    main.append(intro, head, list);
+    main.append(intro);
+    const trend = state.memory?.trends[0], habit = state.memory?.habits[0];
+    if (trend || habit) {
+      const patterns = el("section", "fd-panel");
+      patterns.append(title("最近的学习规律"));
+      if (trend) patterns.append(line(topic({ skillId: trend.skillId, kind: "standard" }) + " · " +
+        patternLabels[trend.pattern] + " 出现过 " + trend.count + " 次，下次复测会针对这一步。"));
+      if (habit) patterns.append(line("常用思路 · " + strategyLabels[habit.strategy] + "，近期有 " + habit.count + " 次作答使用了这个方法。"));
+      main.append(patterns);
+    }
+    main.append(head, list);
     const skillDue = orderedReviews(state).map(s => state.progress[s.id]!.dueAt!).find(at => at > Date.now());
     const upcoming = Math.min(cards?.nextDue ?? Infinity, skillDue ?? Infinity);
     main.append(line((Number.isFinite(upcoming) ? "下次复习 · " + dueLabel(upcoming) + "。 " : "") +
@@ -431,7 +463,8 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
       filter.setAttribute("aria-pressed", String(course === id));
       return filter;
     }));
-    main.append(el("h1", "", "学习路线"), line("同一个知识点只记录一次。选择一项查看先修要求、例题和掌握依据。"), filters);
+    main.append(group(el("h1", "", "学习路线"), button("学习图谱", openGraph)),
+      line("同一个知识点只记录一次。选择一项查看先修要求、例题和掌握依据。"), filters);
     const groups = ["数学基础", "微积分、线性代数与概率", "C 与计算机系统", "Python 与 NumPy"];
     groups.forEach((label, i) => {
       const subset = skills.filter(s => (course === "全部" || s.courses.includes(course)) &&
@@ -601,14 +634,14 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
         advice.replaceChildren();
       };
       work.append(el("summary", "", "写下思路（选填）"), draft,
-        group(check, line("请 Luna 只看当前步骤，给一个提示。")),
+        group(check, line("检查已写的步骤，给一个提示。")),
         line("检查时会把本题和思路发给 ChatGPT，可能占用订阅额度。看到提示后再提交，会记为辅助作答。"), advice);
       const here = content.signal;
       async function checkWork() {
         const text = draft.value.trim();
         if (!text || busy || checking || checked === text) return;
         checking = check.disabled = submit.disabled = skip.disabled = draft.readOnly = true;
-        advice.replaceChildren(line("Luna 正在核对这一步…"));
+        advice.replaceChildren(line(advisorName(advisorFor(text)) + " 正在核对这一步…"));
         try {
           const result = await ctx.call<Diagnosis | null>("check-work", {
             skillId: s.id, kind: step!.kind, seed, checkpoint: step!.checkpoint, work: text,
@@ -626,7 +659,8 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
           check.disabled = checked === text;
         }
       }
-      const note = state.profile.luna ? "答错或附有思路时，Luna 会自动分析这次作答。" : "提交后，思路随作答保存在本机。";
+      const note = state.profile.luna ? (state.profile.everyAnswer ? "提交后会自动分析本题并更新学习图谱。"
+        : "答错或附有思路时，会自动分析这次作答。") : "提交后，思路随作答保存在本机。";
       panel.append(answers, work, hintText, controls, line("看过提示的题会单独记录。" + note));
       wrap.append(top, progress, panel); main.append(wrap);
       if (!q.choices) input.focus({ preventScroll: true });
@@ -670,12 +704,12 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
           feedback.append(title(label + "  ·  " + seconds(a.elapsedMs)), response(s, a, false),
             response(s, a, true), assessment, formatted("fd-prose", exerciseMath(s, a.explanation)));
           if (result.analyzing) {
-            const pending = line("已记分。Luna 正在分析，可以继续做题。");
+            const pending = line("已记分。" + advisorName(advisorFor(a.work)) + " 正在分析，可以继续做题。");
             assessment.append(pending);
             void ctx.call<Diagnosis | null>("analysis", { id: a.id }).catch(() => null).then(info => {
               if (signal.aborted) return;
               if (!info) {
-                pending.textContent = "这次未获得 Luna 分析，已保留本地判分。";
+                pending.textContent = "这次未获得模型分析，已保留本地判分。";
                 return;
               }
               // Other questions may have finished while the model was working.
@@ -684,7 +718,12 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
                 if (item?.id === a.id) item.diagnosis = info;
               }
               if (!here.aborted) assessment.replaceWith(evaluation(a));
-              else refresh?.();
+              const before = state;
+              void ctx.call<Snapshot>("snapshot").then(latest => {
+                if (state !== before || signal.aborted) return;
+                state = latest;
+                if (here.aborted) refresh?.();
+              }).catch(() => {});
             });
           }
           if (a.error) feedback.append(line("复习重点 · " + a.error));

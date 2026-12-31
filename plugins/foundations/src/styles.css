@@ -1,4 +1,5 @@
 @import "./lab.css";
+@import "./graph.css";
 .lh-foundations {
   container-type:inline-size;
   --fd-brand:light-dark(#066c60,#80dbc1);

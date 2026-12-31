@@ -3,7 +3,7 @@
   "id": "foundations",
   "name": "Foundations · 基础训练",
   "icon": "graduation-cap",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "minAppVersion": "0.9.3",
   "description": "一键开始今日学习。整合到期卡片、技能复测、教学与 Practice 记录，自动安排诊断、数学与编程练习。",
   "main": "main.js",

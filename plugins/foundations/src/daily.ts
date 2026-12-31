@@ -1,5 +1,6 @@
 import { plan, reviewSteps, skillById, warmup, type Snapshot, type Step, type Submission } from "./plan.ts";
 import type { NativeSignal } from "./native.ts";
+import { practiceFor } from "./memory.ts";
 
 export type CardTicket = {
   id: string; question: string; propositionName: string; isNew: boolean; dueAt: number;
@@ -50,6 +51,14 @@ export function dailyPlan(state: Snapshot, cards: CardQueue | null, signals: Nat
   const pending = pendingSignals(state, signals, now);
   const overdue = new Set(reviews.map(r => r.skillId));
   const corrections = pendingCorrections(state, overdue, now);
+  // One recheck per new pattern, including evidence from a native session.
+  // A narrow numeric checkpoint or an earlier correction consumes its slot.
+  for (const trend of state.memory?.trends ?? []) {
+    const latest = state.progress[trend.skillId]?.last;
+    if (overdue.has(trend.skillId) || (latest && latest.at >= trend.lastAt) ||
+      pending.some(s => s.skillId === trend.skillId) || corrections.some(s => s.skillId === trend.skillId)) continue;
+    corrections.push(practiceFor(trend));
+  }
   const repair = pending.filter(s => (!s.correct || s.hinted) && !overdue.has(s.skillId));
   const independent = new Set(pending.filter(s => s.correct && !s.hinted).map(s => s.skillId));
   const base = plan(state, now, independent);
@@ -97,8 +106,9 @@ export function dailyPlan(state: Snapshot, cards: CardQueue | null, signals: Nat
     if (corrections.length) return { type: "skill", mode: "correction", step: corrections[0]!, label: "针对性巩固" };
     const transfer = transfers[0];
     const gap = repair[0] ?? transfer;
+    const trend = state.memory?.trends.find(t => t.skillId === gap?.skillId);
     if (gap) return { type: "skill", mode: "review",
-      step: { skillId: gap.skillId, kind: gap === transfer ? "transfer" : "standard" },
+      step: gap !== transfer && trend ? practiceFor(trend) : { skillId: gap.skillId, kind: gap === transfer ? "transfer" : "standard" },
       label: gap === transfer ? "Practice · 迁移复测" : gap.source === "quiz" ? "教学错题复测" : "Practice · 薄弱项复测" };
     // Interleave introductions so a large new deck cannot crowd out training.
     if (card && (cards?.todayCount ?? 0) <= Math.floor(state.today.count / 3)) {

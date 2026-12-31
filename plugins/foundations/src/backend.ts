@@ -1,7 +1,10 @@
 import type { PluginBackendContext, PluginWriteScope } from "learnharness-plugin-api";
 import { grade, numericComparison } from "./bank.ts";
 import { checkpointQuestion, checkpointSkills } from "./checkpoint.ts";
-import { comparison, consult, interpret, type Diagnosis } from "./diagnosis.ts";
+import { advisorFor, comparison, consult, interpret, readRound, type Diagnosis } from "./diagnosis.ts";
+import { graphEvidence } from "./graph.ts";
+import { isPattern, isStrategy, type Observation } from "./memory.ts";
+import { liveRounds, observeRounds } from "./rounds.ts";
 import { nativeSignals } from "./native.ts";
 import { studyFacts } from "./facts.ts";
 import { defaults, questionFor, skillById, snapshot, type Entry, type Profile, type Submission } from "./plan.ts";
@@ -9,11 +12,24 @@ import { defaults, questionFor, skillById, snapshot, type Entry, type Profile, t
 const events = "attempts.jsonl";
 const settings = "plan.json";
 const feedback = "feedback.jsonl";
+const external = "round-tags.jsonl";
+
+type RoundTag = Observation & { sessionId: string; messageId: string };
+
+function tags(files: PluginWriteScope): RoundTag[] {
+  return files.readJsonl(external).filter((item): item is RoundTag => {
+    const r = item as RoundTag;
+    return !!r && typeof r.sessionId === "string" && typeof r.messageId === "string" &&
+      r.id === "native:" + r.sessionId + ":" + r.messageId && Number.isSafeInteger(r.at) && skillById.has(r.skillId)
+      && (r.correct === null || typeof r.correct === "boolean") && typeof r.hinted === "boolean"
+      && (!r.pattern || isPattern(r.pattern)) && (!r.strategy || isStrategy(r.strategy));
+  });
+}
 
 function validProfile(value: unknown): value is Profile {
   if (!value || typeof value !== "object") return false;
-  const { minutes, term, luna } = value as Profile;
-  if (luna !== undefined && typeof luna !== "boolean") return false;
+  const { minutes, term, luna, everyAnswer, sessions } = value as Profile;
+  if ([luna, everyAnswer, sessions].some(flag => flag !== undefined && typeof flag !== "boolean")) return false;
   return Number.isInteger(minutes) && minutes >= 15 && minutes <= 720 &&
     typeof term === "string" && /^20\d\d-\d\d-\d\d$/.test(term) && Number.isFinite(Date.parse(term)) &&
     new Date(term).toISOString().slice(0, 10) === term;
@@ -27,8 +43,9 @@ function readProfile(files: PluginWriteScope): Profile {
   return profileOf(value);
 }
 
-function profileOf({ minutes, term, luna }: Profile): Profile {
-  return { minutes, term, ...(luna === undefined ? {} : { luna }) };
+function profileOf({ minutes, term, luna, everyAnswer, sessions }: Profile): Profile {
+  return { minutes, term, ...(luna === undefined ? {} : { luna }),
+    ...(everyAnswer === undefined ? {} : { everyAnswer }), ...(sessions === undefined ? {} : { sessions }) };
 }
 
 function isSubmission(value: unknown): value is Submission {
@@ -64,14 +81,15 @@ function ledger(files: PluginWriteScope, confirmDurable = false): Entry[] {
       if (!data || typeof data !== "object" || !("id" in data) || typeof data.id !== "string") continue;
       const row = byId.get(data.id);
       if (!row) continue;
-      const result = interpret(data, row, questionFor(row, row.seed), row);
+      const advisor = "source" in data && data.source === "terra" ? "terra" : "luna";
+      const result = interpret(data, row, questionFor(row, row.seed), row, advisor);
       if (result) row.diagnosis = result;
     }
   } catch { /* Keep the local comparisons. */ }
   return rows;
 }
 
-export function submit(files: PluginWriteScope, input: unknown, now: number) {
+export function submit(files: PluginWriteScope, input: unknown, now: number, extra: Observation[] = []) {
   if (!isSubmission(input)) throw new Error("作答格式无效。");
   const profile = readProfile(files);
   const rows = ledger(files, true);
@@ -82,7 +100,7 @@ export function submit(files: PluginWriteScope, input: unknown, now: number) {
     if (previous.skillId !== skillId || previous.seed !== seed || previous.kind !== kind || previous.mode !== mode
       || previous.checkpoint !== checkpoint || previous.work !== work
       || previous.hinted !== hinted || previous.input !== input.input.trim()) throw new Error("这次作答已经保存，请刷新。");
-    return { row: previous, state: snapshot(rows, profile, now), fresh: false };
+    return { row: previous, state: snapshot(rows, profile, now, extra), fresh: false };
   }
   // Never trust client-supplied grades, questions, timestamps or review stages.
   const q = questionFor(input, seed);
@@ -99,7 +117,7 @@ export function submit(files: PluginWriteScope, input: unknown, now: number) {
     ...(!correct ? { error: response ? q.error : "暂时不会" } : {}),
   };
   files.appendJsonl(events, [row]);
-  return { row, state: snapshot([...rows, row], profile, now), fresh: true };
+  return { row, state: snapshot([...rows, row], profile, now, extra), fresh: true };
 }
 
 const method = `用中文授课，保留英文术语。先确认课程和具体困难，不从学历推断水平。每次只问一个问题，等待独立回答，再逐级提示。讲解后先让学习者复述，再练标准题，最后用一个没有方法提示的陌生情境检查迁移。遇到错误时找出第一个出错的步骤，回到最小先修技能。只用原创练习。不要替学习者解答正式课程作业，也不要声称已修改基础训练的成绩。
@@ -110,14 +128,52 @@ const method = `用中文授课，保留英文术语。先确认课程和具体�
 
 export function activate(ctx: PluginBackendContext) {
   const scope = <T>(fn: (files: PluginWriteScope) => T) => ctx.storage.withWriteScope(fn, { signal: ctx.signal });
-  ctx.handle("snapshot", () => scope(files => snapshot(ledger(files), readProfile(files), Date.now())));
+  const notify = () => ctx.events?.emit?.("study-updated");
+  function observations(files: PluginWriteScope) {
+    try {
+      const since = Date.now() - 90 * 86_400_000;
+      return liveRounds(ctx.learning, tags(files).filter(t => t.at >= since));
+    } catch { return []; }
+  }
+  const current = (files: PluginWriteScope) => snapshot(ledger(files), readProfile(files), Date.now(), observations(files));
+  ctx.handle("snapshot", () => scope(current));
+  ctx.handle("graph-evidence", async () => graphEvidence(ctx.learning, (await scope(current)).memory!));
+
+  // The native transcript owns the text and any grade. Persist only bounded
+  // classifications linked to existing message IDs. Never replay old replies.
+  const nativeEnabled = () => scope(files => {
+    const profile = readProfile(files);
+    return !!(profile.luna && profile.sessions);
+  });
+  const inFlight = new Set<string>();
+  observeRounds(ctx, nativeEnabled, async row => {
+    if (inFlight.has(row.id)) return;
+    inFlight.add(row.id);
+    try {
+      if (await scope(files => tags(files).some(t => t.id === row.id))) return;
+      const signals = await readRound(ctx, row);
+      if (ctx.signal.aborted || !liveRounds(ctx.learning, [row]).length) return;
+      const { id, sessionId, messageId, skillId, correct, at, hinted } = row;
+      await scope(files => {
+        const profile = readProfile(files);
+        if (!profile.luna || !profile.sessions || tags(files).some(t => t.id === id)) return;
+        files.appendJsonl(external, [{ id, sessionId, messageId, skillId, correct, at, hinted, ...signals }]);
+      });
+      notify();
+    } finally { inFlight.delete(row.id); }
+  });
   // Optional sources are read independently. A library failure must never
   // invalidate a saved answer or hide the rest of the day's plan.
   ctx.handle("study-signals", () => nativeSignals(ctx.learning, Date.now()));
   ctx.handle("daily-queue", async input => {
     if (!ctx.reviewCards) return null;
     if ((input as { prepare?: boolean } | undefined)?.prepare === true) {
-      const facts = await scope(files => studyFacts(ledger(files)));
+      const facts = await scope(files => {
+        const rows = ledger(files);
+        const state = snapshot(rows, readProfile(files), Date.now(), observations(files));
+        return studyFacts(rows, state.memory?.trends,
+          state.memory?.skills.filter(s => s.forms?.length).map(s => s.skillId));
+      });
       if (facts.length) await ctx.reviewCards("ensure-study-facts", { facts });
     }
     return ctx.reviewCards("daily-queue", {});
@@ -138,11 +194,17 @@ export function activate(ctx: PluginBackendContext) {
 
   // Exercise the same background permission and transport with a fixed example.
   // No access to the user's ledger and no client-controlled prompt.
-  ctx.handle("preview-analysis", async () => {
-    const step = { skillId: "powers", kind: "standard", work: "我算出分母是 10000，所以把 1 的小数点向左移了三位。" } as const;
-    const q = checkpointQuestion("place", 1);
-    const input = "0.001";
-    const result = await consult(ctx, step, q, { input, correct: grade(q, input), mode: "practice" });
+  ctx.handle("preview-analysis", async value => {
+    const opts = value as { advisor?: string; example?: string } | undefined;
+    const advisor = opts?.advisor === "luna" || opts?.advisor === "terra" ? opts.advisor : advisorFor("示例");
+    const simple = opts?.example === "bare";
+    const method = opts?.example === "method";
+    const step = method
+      ? { skillId: "arithmetic", kind: "standard", work: "我先通分，改写成四分之二加四分之一，最后代回小数验算。" } as const
+      : { skillId: "powers", kind: "standard", work: simple ? undefined : "我算出分母是 10000，所以把 1 的小数点向左移了三位。" } as const;
+    const q = method ? questionFor(step, 1) : checkpointQuestion("place", 1);
+    const input = method ? "0.75" : simple ? "0.0001" : "0.001";
+    const result = await consult(ctx, step, q, { input, correct: grade(q, input), mode: "practice" }, advisor);
     return result?.diagnosis ?? null;
   });
 
@@ -150,14 +212,19 @@ export function activate(ctx: PluginBackendContext) {
   async function analyze(row: Entry) {
     const result = await consult(ctx, row, questionFor(row, row.seed), row);
     if (!result) return null;
-    const { degree, reason, tip } = result.diagnosis;
-    await scope(files => files.appendJsonl(feedback, [{ id: row.id, degree, reason, tip, next: result.next }]));
+    const { source, degree, reason, tip, strategy, pattern } = result.diagnosis;
+    await scope(files => files.appendJsonl(feedback, [{
+      id: row.id, source, degree, reason, tip, next: result.next,
+      ...(strategy && { strategy }), ...(pattern && { pattern }), ...(result.trace && { trace: result.trace }),
+    }]));
+    notify();
     return result.diagnosis;
   }
   ctx.handle("answer", async value => {
-    const { row, state, fresh } = await scope(files => submit(files, value, Date.now()));
+    const { row, state, fresh } = await scope(files => submit(files, value, Date.now(), observations(files)));
     // Commit before starting inference. Network waits never hold a write lock.
-    if (fresh && state.profile.luna && row.input && (!row.correct || row.work)) {
+    if (fresh) notify();
+    if (fresh && state.profile.luna && row.input && (state.profile.everyAnswer || !row.correct || row.work)) {
       pending.set(row.id, analyze(row).catch(() => null).finally(() => pending.delete(row.id)));
     }
     return { row, state, analyzing: pending.has(row.id) };
@@ -168,7 +235,7 @@ export function activate(ctx: PluginBackendContext) {
     // A second read or retried submission can never start another paid call.
     return pending.get(id) ?? scope(files => {
       const result = ledger(files).find(row => row.id === id)?.diagnosis;
-      return result?.source === "luna" ? result : null;
+      return result && result.source !== "local" ? result : null;
     });
   });
   ctx.handle("configure", value => scope(files => {
@@ -177,7 +244,7 @@ export function activate(ctx: PluginBackendContext) {
     const rows = ledger(files);
     const profile = profileOf(value);
     files.replaceText(settings, JSON.stringify({ version: 1, ...profile }));
-    return snapshot(rows, profile, Date.now());
+    return snapshot(rows, profile, Date.now(), observations(files));
   }));
   // Keep the app's ordinary Teaching and Practice sessions untouched.
   const segments = (...names: string[]) => names.map(segment => ({ segment }));

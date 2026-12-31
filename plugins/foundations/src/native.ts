@@ -2,7 +2,7 @@ import type { PluginBackendContext } from "learnharness-plugin-api";
 import { skills } from "./bank.ts";
 
 type Learning = Pick<PluginBackendContext["learning"], "listSessions" | "getSession">;
-type Session = NonNullable<ReturnType<Learning["getSession"]>>;
+export type Session = NonNullable<ReturnType<Learning["getSession"]>>;
 type Message = Session["messages"][number];
 type Result = Extract<Message, { role: "toolResult" }>;
 type Fields = Record<string, unknown>;
@@ -21,7 +21,7 @@ export type NativeSignal = {
 
 const sessionLimit = 32;
 const lookback = 90 * 86_400_000;
-const kinds = new Set(["teach", "practice", "foundations:tutor"]);
+export const kinds = new Set(["teach", "practice", "foundations:tutor"]);
 
 // Narrow subject terms only. Never match a session title, course number,
 // answer, verdict, solution or a word like "log" in a debugging question.
@@ -53,24 +53,24 @@ const terms: Record<string, RegExp> = {
   numpy: /\bnumpy\b|\bnp\.(?:array|dot|matmul)\b/i,
 };
 
-function openingSkill(session: Session) {
+export function openingSkill(session: Session) {
   const first = session.messages.find(m => m.role === "user");
   const text = typeof first?.content === "string" ? first.content : first?.content.find(b => b.type === "text")?.text;
   const id = text?.trim().match(/^【基础训练 · ([a-z-]+)】/)?.[1];
   return skills.find(s => s.id === id)?.id;
 }
 
-function identify(prompt: string, opening?: string) {
+export function identify(prompt: string, opening?: string) {
   const matches = skills.filter(s => prompt.includes(s.title) || terms[s.id]?.test(prompt));
   if (matches.length > 1 || (matches.length && opening && matches[0]!.id !== opening)) return;
   return matches[0]?.id ?? opening;
 }
 
-function fields(value: unknown): Fields {
+export function fields(value: unknown): Fields {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Fields : {};
 }
 
-function quizGrade(args: Fields, answer: Fields) {
+export function quizGrade(args: Fields, answer: Fields) {
   if (answer.kind !== "quiz" || answer.dismissed || typeof answer.correct !== "boolean" ||
       (args.type !== undefined && args.type !== "check") ||
       (answer.questionType !== undefined && answer.questionType !== "check")) return;
@@ -83,7 +83,7 @@ function quizGrade(args: Fields, answer: Fields) {
   return answer.correct;
 }
 
-function practiceGrade(args: Fields, submissions: number) {
+export function practiceGrade(args: Fields, submissions: number) {
   if (!submissions || !["solved", "solvedWithHints", "surrendered"].includes(String(args.outcome))) return;
   return {
     correct: args.outcome !== "surrendered",
@@ -93,7 +93,7 @@ function practiceGrade(args: Fields, submissions: number) {
 
 // Resolve call IDs within one assistant batch. IDs may recur later, and the
 // acknowledgements of a conclude → problem pair may arrive in reverse order.
-function results(messages: Message[], start: number) {
+export function results(messages: Message[], start: number) {
   const batch = new Map<string, Result | null>();
   for (let i = start; i < messages.length; i++) {
     const m = messages[i]!;
