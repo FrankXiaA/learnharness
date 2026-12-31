@@ -4,6 +4,8 @@ import { renderLab } from "./lab.ts";
 import { dailyPlan, type CardQueue, type CardTicket, type DailyStep } from "./daily.ts";
 import type { NativeSignal } from "./native.ts";
 import { openStudySession } from "./handoff.ts";
+import { exerciseMath } from "./exercise-math.ts";
+import { factMath } from "./facts.ts";
 import {
   missing, orderedReviews, plan, practice, reviewSteps, skillById, variant,
   type Entry, type Evidence, type Snapshot, type Step, type Submission,
@@ -50,6 +52,37 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     return node;
   }
   const line = (text: string) => el("p", "fd-muted", text);
+  // The host owns KaTeX, its fonts, Markdown sanitation and accessibility.
+  // Each successive question retires all of the previous view's widgets.
+  let content = new AbortController();
+  function formatted(cls: string, text: string, heading = false) {
+    const node = el("div", cls);
+    if (heading) {
+      node.setAttribute("role", "heading");
+      node.setAttribute("aria-level", "1");
+    }
+    if (!text.includes("$") && !/\\[([]/.test(text)) {
+      node.textContent = text;
+      return node;
+    }
+    node.classList.add("fd-markdown");
+    ctx.ui.mountMarkdown(node, { text }, { signal: content.signal });
+    return node;
+  }
+  function lesson(s: Skill) {
+    return [formatted("fd-prose", s.lesson), formatted("fd-example", s.example)];
+  }
+  function response(s: Skill, a: Entry, correct: boolean) {
+    const value = correct ? a.answer : a.input;
+    // Arbitrary typed answers stay text. Only our own options or numeric
+    // fractions can enter the math renderer.
+    const known = correct || /^[-+−]?\d+\s*\/\s*\d+$/.test(value) ||
+      question(s.id, a.seed, a.kind).choices?.includes(value);
+    const label = el("span", "", correct ? "正确答案" : "你的答案");
+    const row = group(label, known ? formatted("", exerciseMath(s, value)) : el("span", "", value || "暂时不会"));
+    row.classList.add(correct ? "fd-key" : "fd-muted");
+    return row;
+  }
   const title = (text: string) => el("h2", "", text);
   const tag = (text: string) => el("span", "fd-tag", text);
   function button(label: string, click: Action, variant = "") {
@@ -86,9 +119,9 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
   let busy = false;
   let refresh: Action | undefined;
   let course = "全部";
-  let generation = 0;
   function clear(poll?: Action) {
-    generation++;
+    content.abort();
+    content = new AbortController();
     refresh = poll;
     main.replaceChildren();
     nav.replaceChildren(...pages.map(name => {
@@ -259,15 +292,17 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     clear();
     const s = skillById.get(next.step.skillId)!;
     const panel = el("section", "fd-panel fd-narrow");
-    panel.append(dailyHeader(next.label), el("h1", "", s.title), el("p", "fd-prose", s.lesson),
-      el("p", "fd-example", s.example), group(button("合上例题，开始练习  →", drill, "primary")), tutorButtons(s));
+    panel.append(dailyHeader(next.label), el("h1", "", s.title), ...lesson(s),
+      group(button("合上例题，开始练习  →", drill, "primary")), tutorButtons(s));
     main.append(panel);
   }
 
   function showCard(ticket: CardTicket, label: string) {
     clear();
     const panel = el("section", "fd-panel fd-narrow");
-    const prompt = el("h1", "fd-question", ticket.question);
+    // Apply the new typesetting to unedited legacy concept cards in memory.
+    const id = skills.find(s => s.title === ticket.propositionName)?.id ?? "";
+    const prompt = formatted("fd-question", factMath(id, "question", ticket.question), true);
     const reveal = button("显示答案", flip, "primary");
     const began = performance.now();
     const requestId = crypto.randomUUID();
@@ -289,7 +324,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
           const rating = i + 1;
           ratings.append(button(name + " · " + interval(intervals[rating]!), () => rate(rating, ratings)));
         });
-        panel.replaceChildren(dailyHeader(label), prompt, el("p", "fd-example", answer),
+        panel.replaceChildren(dailyHeader(label), prompt, formatted("fd-example", factMath(id, "answer", answer)),
           line("刚才回忆得怎么样？评分后自动继续。"), ratings);
       } catch (error) {
         if (!signal.aborted) problem(error, advanceDay);
@@ -347,7 +382,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     const panel = el("section", "fd-panel");
     panel.append(group(tag(level(p)), line(s.courses.join("   /   "))), el("h1", "", s.title));
     if (req.length) panel.append(group(line("先修"), ...req.map(r => button(r.title + ((state.progress[r.id]!.level ?? 0) >= 3 ? " ✓" : ""), () => skillPage(r), "plain"))));
-    panel.append(el("p", "fd-prose", s.lesson), el("p", "fd-example", s.example));
+    panel.append(...lesson(s));
     const drills = (kind: Kind) => () => start("practice", practice(s.id, kind));
     panel.append(group(button("开始练习 · 5 题", drills("standard"), "primary"), button("辨析概念", drills("explain")), button("挑战变式", drills("transfer"))));
     panel.append(tutorButtons(s));
@@ -392,9 +427,16 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
     for (const a of state.mistakes) {
       const item = el("details", "fd-panel fd-mistake");
       const summary = el("summary", "", skillById.get(a.skillId)!.title + "　·　" + (a.error ?? "使用提示") + "　" + stamp(a.at));
-      item.append(summary, el("p", "fd-question", a.prompt), line("作答 " + (a.input || "暂时不会") + "　答案 " + a.answer),
-        el("p", "", a.explanation), button("再练一道", () => start("practice", [{ skillId: a.skillId, seed: similar(a.skillId, a.seed, a.kind), kind: a.kind }])));
-      item.append(tutorButtons(skillById.get(a.skillId)!, a));
+      item.append(summary);
+      item.ontoggle = () => {
+        if (!item.open || !item.isConnected) return;
+        item.ontoggle = null;
+        const s = skillById.get(a.skillId)!;
+        item.append(formatted("fd-question", exerciseMath(s, a.prompt, true)), response(s, a, false), response(s, a, true),
+          formatted("fd-prose", exerciseMath(s, a.explanation)), button("再练一道", () => start("practice", [
+            { skillId: a.skillId, seed: similar(a.skillId, a.seed, a.kind), kind: a.kind },
+          ])), tutorButtons(s, a));
+      };
       main.append(item);
     }
     main.append(title("最近作答"));
@@ -435,7 +477,8 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
         progress.value = agenda().elapsed;
         progress.setAttribute("aria-label", "今日已用学习时间");
       }
-      const prompt = el("h1", "fd-question", q.prompt);
+      const prompt = formatted("fd-question", exerciseMath(s, q.prompt, true), true);
+      prompt.setAttribute("aria-label", q.prompt);
       prompt.id = "fd-question";
       panel.append(line((step.kind === "transfer" ? "陌生情境" : s.title) + "   /   " + kindName[step.kind]), prompt);
       const input = el("input", "fd-input");
@@ -447,14 +490,14 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
         for (const choice of q.choices) {
           const label = el("label", "fd-choice"), radio = el("input");
           radio.type = "radio"; radio.name = "choice"; radio.value = choice; radio.required = true;
-          label.append(radio, el("span", "", choice)); answers.append(label);
+          label.append(radio, formatted("", exerciseMath(s, choice))); answers.append(label);
         }
       } else {
         input.required = true;
         answers.append(input);
       }
       const submit = el("button", "fd-btn primary", "提交答案");
-      const hintText = el("p", "fd-example", q.hint);
+      const hintText = formatted("fd-example", exerciseMath(s, q.hint));
       hintText.hidden = true;
       let hinted = false;
       const hint = button("看提示", () => { hinted = true; hintText.hidden = false; hint.disabled = true; });
@@ -491,8 +534,8 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
           const label = !a.correct ? "需要巩固" : a.hinted ? "提示后答对" : "独立答对";
           const feedback = el("div", a.correct && !a.hinted ? "fd-good" : "fd-retry");
           feedback.setAttribute("role", "status");
-          feedback.append(title(label + "  ·  " + seconds(a.elapsedMs)), line("你的答案　" + (a.input || "暂时不会")),
-            el("strong", "", "正确答案　" + a.answer), el("p", "fd-prose", a.explanation));
+          feedback.append(title(label + "  ·  " + seconds(a.elapsedMs)), response(s, a, false),
+            response(s, a, true), formatted("fd-prose", exerciseMath(s, a.explanation)));
           if (a.error) feedback.append(line("复习重点 · " + a.error));
           feedback.append(line(level(p) + "　·　" + (p.stage === 0 ? "重试 " : "下次复习 ") + dueLabel(p.dueAt)));
           const advance = daily ? button("继续今日学习  →", advanceDay, "primary")
@@ -504,7 +547,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
               next();
             }));
             const details = el("details", "fd-example");
-            details.append(el("summary", "", "回到基础讲解"), el("p", "", s.lesson), el("p", "", s.example));
+            details.append(el("summary", "", "回到基础讲解"), ...lesson(s));
             feedback.append(details);
             buttons.append(tutorButtons(s, a));
           }
@@ -532,6 +575,7 @@ function mount(ctx: PluginFrontendContext, container: HTMLElement, signal: Abort
   }, 15_000);
   return () => {
     if (launch.begin === begin) launch.begin = undefined;
+    content.abort();
     win.clearInterval(tick);
     root.remove();
   };

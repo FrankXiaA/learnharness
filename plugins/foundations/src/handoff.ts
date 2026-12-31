@@ -1,5 +1,6 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import type { Skill } from "./bank.ts";
+import { exerciseMath } from "./exercise-math.ts";
 import type { Entry, Evidence } from "./plan.ts";
 
 type StudyMode = "tutor" | "practice";
@@ -14,7 +15,7 @@ export function studyDraft(mode: StudyMode, skill: Skill, progress?: Evidence, m
   const item = mistake ?? progress?.last;
   if (item?.skillId === skill.id && (!item.correct || item.hinted)) {
     const result = item.correct ? "看过提示才答对" : item.hinted ? "看过提示也没答对" : "没答对";
-    lines.push(`这道题我${result}。\n${item.prompt}`);
+    lines.push(`这道题我${result}。\n\n${exerciseMath(skill, item.prompt, true)}`);
     if (!item.correct && item.error && item.input) lines.push(`请帮我判断问题是否出在「${item.error}」。`);
   }
   lines.push(mode === "tutor"

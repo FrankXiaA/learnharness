@@ -41,7 +41,10 @@ try {
   const port = socket.address().port;
   await new Promise(resolve => socket.close(resolve));
   const origin = "http://127.0.0.1:" + port;
-  server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "dev", "-H", "127.0.0.1", "-p", String(port)],
+  const standalone = process.env.FOUNDATIONS_STANDALONE === "1";
+  if (standalone) Object.assign(env, { PORT: String(port), HOSTNAME: "127.0.0.1", NODE_ENV: "production" });
+  server = spawn(process.execPath, standalone ? [".next/standalone/server.js"] :
+    ["node_modules/next/dist/bin/next", "dev", "-H", "127.0.0.1", "-p", String(port)],
     { cwd: root, env, windowsHide: true, detached: !windows, stdio: ["ignore", "pipe", "pipe"] });
   for (const stream of [server.stdout, server.stderr]) stream.on("data", chunk => { logs = (logs + chunk).slice(-6000); });
   const deadline = Date.now() + 60_000;
@@ -92,16 +95,20 @@ try {
   if (process.env.FOUNDATIONS_SCREENSHOT) await page.screenshot({ path: process.env.FOUNDATIONS_SCREENSHOT });
   await click("开始今日学习");
   await page.waitForSelector(".fd-drill .fd-input");
+  await page.waitForSelector(".fd-question .katex");
   await click("看提示");
   await page.type(".fd-drill .fd-input", "999999");
   await click("提交答案");
   await wait("需要巩固");
+  await page.waitForSelector(".fd-key .katex");
   const saved = JSON.parse(fs.readFileSync(file, "utf8").trim());
   assert.equal(saved.hinted, true);
   assert.equal(saved.correct, false);
   assert.equal(saved.skillId, "arithmetic");
   await click("加练一道变式");
-  assert.notEqual(await page.$eval(".fd-question", node => node.textContent), saved.prompt);
+  await page.waitForSelector(".fd-question .katex");
+  assert.ok(!saved.prompt.includes("$"));
+  assert.notEqual(await page.$eval(".fd-question", node => node.getAttribute("aria-label")), saved.prompt);
   await page.reload({ waitUntil: "domcontentloaded" });
   await wait("继续今日学习");
   await click("继续今日学习");
@@ -109,8 +116,37 @@ try {
   await click("暂停学习");
   await click("复习与错题");
   await wait("10 分钟");
+  await page.click(".fd-mistake summary");
+  await page.waitForSelector(".fd-mistake .fd-question .katex");
   await click("实验室");
   await page.waitForSelector(".fd-lab-cells");
+  await click("学习路线");
+  await click("积分与累积");
+  await page.waitForSelector(".fd-example .katex-display .katex");
+  if (process.env.FOUNDATIONS_MATH_SCREENSHOT) {
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({ path: process.env.FOUNDATIONS_MATH_SCREENSHOT });
+  }
+  await click("开始练习 · 5 题");
+  await page.waitForSelector(".fd-question .katex-display .katex");
+  assert.ok(await page.$(".fd-question .mop"));
+  await click("学习路线");
+  await click("矩阵乘法与转置");
+  await click("开始练习 · 5 题");
+  await page.waitForSelector(".fd-question .katex .mtable");
+  await page.setViewport({ width: 390, height: 800 });
+  assert.ok(await page.$eval(".lh-foundations", e => e.scrollWidth <= e.clientWidth + 1));
+  await page.setViewport({ width: 1340, height: 940 });
+  await click("学习路线");
+  await click("指针与间接访问");
+  await click("开始练习 · 5 题");
+  await wait("**q");
+  assert.equal(await page.$(".fd-question .katex"), null);
+  await click("学习路线");
+  await click("分数与比例");
+  await click("辨析概念");
+  await page.waitForSelector(".fd-choice .katex .mfrac");
+  assert.equal(await page.$$eval(".fd-choice input", els => els.every(e => e.value.includes("/") && !e.value.includes("$"))), true);
   await click("学习路线");
   await click("自然对数");
   await click("辨析概念");
@@ -135,17 +171,19 @@ try {
     await send("", "PUT", { enabled: true });
     const call = (operation, input) => send("/call", "POST", { operation, input });
     const { decks } = await call("create-deck", { name: "测试" });
-    await call("create-card", { deckId: decks.at(-1).id, name: "测试卡片", question: "2 + 3 = ?", answer: "5", requestId: "test-manual-1" });
+    await call("create-card", { deckId: decks.at(-1).id, name: "测试卡片", question: "化简 $\\frac{6}{9}$。", answer: "$$\n\\frac{2}{3}\n$$", requestId: "test-manual-1" });
   });
   await goto("/");
   const sidebar = '[data-testid="sidebar-actions"] button';
   await page.waitForFunction(s => [...document.querySelectorAll(s)].some(b => b.textContent.includes("开始今日学习")), {}, sidebar);
   await page.evaluate(s => [...document.querySelectorAll(s)].find(b => b.textContent.includes("开始今日学习")).click(), sidebar);
-  await wait("2 + 3 = ?");
+  await wait("化简");
+  await page.waitForSelector(".fd-question .katex .mfrac");
   assert.equal(await page.$(".lh-foundations .fd-example"), null);
   await click("显示答案");
   await wait("记得");
-  assert.equal(await page.$eval(".lh-foundations .fd-example", e => e.textContent), "5");
+  await page.waitForSelector(".fd-example .katex-display .mfrac");
+  assert.equal(await page.$(".lh-foundations .katex-error"), null);
   await click("记得");
   await wait("方程与代数化简");
   await click("暂时不会");
@@ -177,7 +215,7 @@ try {
   await wait("今日安排");
   assert.ok(await page.$eval(".lh-foundations", element => element.scrollWidth <= element.clientWidth + 1));
   assert.deepEqual(errors, []);
-  console.log("Foundations browser check passed: daily start, resume, review, library, draft, lab, plan, narrow view.");
+  console.log("Foundations browser check passed: daily study, formatted math, code, history, cards, draft, lab, narrow view.");
 } catch (error) {
   console.error(logs);
   if (page && !page.isClosed()) console.error((await page.evaluate(() => document.body.innerText)).slice(-1400));

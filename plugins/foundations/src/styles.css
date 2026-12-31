@@ -80,6 +80,15 @@
 .lh-foundations progress::-webkit-progress-bar { background:var(--fd-stroke); border-radius:8px; }
 .lh-foundations progress::-webkit-progress-value { background:var(--fd-brand); border-radius:8px; }
 .lh-foundations .fd-question { white-space:pre-wrap; font:600 clamp(18px,3.6cqi,24px)/1.7 var(--fd-mono); letter-spacing:0; }
+.lh-foundations .fd-markdown { min-width:0; max-width:100%; white-space:normal; overflow-x:auto; }
+.lh-foundations .fd-question.fd-markdown { font-family:inherit; font-weight:550; }
+.lh-foundations .fd-markdown .lh-prose { font:inherit; color:inherit; }
+.lh-foundations .fd-markdown .katex { font-size:1.12em; white-space:nowrap; overflow-wrap:normal; }
+.lh-foundations .fd-markdown .katex-display { margin:.55em 0; padding:.2em 0; overflow-x:auto; }
+.lh-foundations .fd-markdown .katex-display > .katex { width:max-content; min-width:100%; }
+.lh-foundations .fd-key { font-weight:600; }
+.lh-foundations :is(.fd-answers,.fd-choice,.fd-retry,.fd-good,.fd-choice > div) { min-width:0; }
+.lh-foundations :is(.fd-answers,.fd-retry,.fd-good) { grid-template-columns:minmax(0,1fr); }
 .lh-foundations .fd-drill { gap:24px; }
 .lh-foundations .fd-input { width:100%; background:var(--background); padding:12px 16px; border:1px solid var(--border); border-radius:8px; font-size:16px; color:var(--foreground); }
 .lh-foundations label .fd-input { margin-top:8px; }

@@ -286,12 +286,13 @@ function activate(ctx) {
       const question = requiredText(fact.question, 'Question'), answer = requiredText(fact.answer, 'Answer');
       const requestId = `foundations:study-fact:${fact.skillId}`;
       if (seen.has(requestId)) continue;
-      pending.push({ requestId, name, question, answer });
+      const previousQuestion = fact.previousQuestion === undefined ? undefined : requiredText(fact.previousQuestion, 'Previous question');
+      pending.push({ requestId, name, question, answer, previousQuestion });
       seen.add(requestId);
     }
     if (!pending.length) return { added: 0 };
     return change(s => {
-      const questions = new Set(pending.map(f => f.question)), existing = new Map();
+      const questions = new Set(pending.flatMap(f => [f.question, f.previousQuestion])), existing = new Map();
       for (const p of Object.values(s.propositions)) for (const c of p.cues) {
         if (!c.deleted && questions.has(c.question)) existing.set(c.question, { propositionId: p.id, cueId: c.id });
       }
@@ -299,8 +300,8 @@ function activate(ctx) {
       let target = s.decks.find(d => d.id === s.studyFactsDeckId) ?? s.decks.find(d => d.name === deckName);
       let added = 0;
       s.creationReceipts ??= [];
-      for (const { requestId, name, question, answer } of pending) {
-        let ids = existing.get(question);
+      for (const { requestId, name, question, answer, previousQuestion } of pending) {
+        let ids = existing.get(question) ?? existing.get(previousQuestion);
         if (!ids) {
           if (!target) {
             target = { id: randomUUID(), name: deckName, newLimit: 3, propositionIds: [] };

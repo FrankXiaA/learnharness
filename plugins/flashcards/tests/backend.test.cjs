@@ -352,7 +352,7 @@ test('study facts reuse matching cues across decks and skills without modifying 
   await h.generate(cards('p1', fact.question));
   await h.grade({}, 4);
   const before = h.disk();
-  const input = { facts: [fact, { ...fact, skillId: 'two' }] };
+  const input = { facts: [fact, { ...fact, skillId: 'two', question: '$x^2$', previousQuestion: fact.question }] };
   assert.deepEqual(await h.call('ensure-study-facts', input), { added: 0 });
   const after = h.disk();
   assert.deepEqual(after.decks, before.decks);
